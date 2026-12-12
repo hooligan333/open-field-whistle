@@ -1,0 +1,8 @@
+{"changes": [
+  {"version": 3, "date": "2026-12-11", "items": [
+    "Test build, not yet run on a unit: press T1, whistle, hum or sing a tune, press T1, then hold a key to play it in a loop.",
+    "A long note ends only when the sound falls near the room's level; to repeat a note, leave a short silence.",
+    "Shift + T4 steps the listening mode: any, whistle (low sounds ignored) or voice (high sounds ignored).",
+    "Scale auto, last in the scale list, finds the key at the end of a take. Experimental: set the scale by hand when you know it."
+  ]}
+]}
