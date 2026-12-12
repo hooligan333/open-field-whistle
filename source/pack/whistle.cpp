@@ -1,4 +1,4 @@
-// whistle, version 3: a level-6 pack, a sequencer for the
+// whistle, version 4: a level-6 pack, a sequencer for the
 // synth that takes a melody from the microphone. A sound stage at the master's input reads the firmware's input
 // block, finds the notes and hands them to the frame as words stamped in q (a 1/128 note) by the frame they began
 // or ended in; the frame keeps the take as heard and tidies it at its end (one tuning, ornaments joined,
@@ -649,25 +649,25 @@ static void file_read_step() {
         sel = 0;
         if (why == 0) {
             listen_mode = md;
-            op1f_log(3, LOG_FILE, 1, "whistle: on (version 3). %u notes, %u bars read from whistle.bin; mode %s", piece.n,
+            op1f_log(3, LOG_FILE, 1, "whistle: on (version 4). %u notes, %u bars read from whistle.bin; mode %s", piece.n,
                      bars_of(piece.loop), wh_mode_name(md));
         } else {
             wh_edit_empty(&piece);
             listen_mode = 0;
-            op1f_log(2, LOG_FILE, 1, "whistle: on (version 3). the file is not used (%s)",
+            op1f_log(2, LOG_FILE, 1, "whistle: on (version 4). the file is not used (%s)",
                      FILE_WHY[why > 0 && why < 17 ? why : 1]);
         }
         read_done = 1;
     } else if (r == OP1F_NO_FILE) {
-        log_line(3, 1, "whistle: on (version 3). no file yet");
+        log_line(3, 1, "whistle: on (version 4). no file yet");
         read_done = 1;
     } else if (r == OP1F_TOO_LARGE) {
-        log_line(2, 1, "whistle: on (version 3). the file is not used (too large)");
+        log_line(2, 1, "whistle: on (version 4). the file is not used (too large)");
         read_done = 1;
     } else {
         read_tries = read_tries + 1u;
         if ((r != OP1F_NOT_NOW && r != OP1F_FAILED) || read_tries >= (u32)READ_TRIES) {
-            op1f_log(2, LOG_FILE, 1, "whistle: on (version 3). the file could not be read (%d)", r);
+            op1f_log(2, LOG_FILE, 1, "whistle: on (version 4). the file could not be read (%d)", r);
             no_write = 1;                                                  // nothing written at this start
             read_done = 1;
         }
@@ -735,6 +735,7 @@ static void pt_line(int x0, int y0, int x1, int y1, int width, unsigned c) { op1
 static void pt_text(int x, int y, const char* text, unsigned c, int scale) { (void)op1f_paint_text(canvas_now, x, y, text, c, scale); }
 static const WhPaint PAINT = { pt_box, pt_line, pt_text };
 static WhView view;
+static u32 beat_on, beat_q0;   // the dots run from the moment an armed take listens (frame's own)
 
 static void page_paint(const Op1fFrame* now, u32 seq_off) {
     u32 lq = live_q, a = live_a, b = live_b;
@@ -746,6 +747,7 @@ static void page_paint(const Op1fFrame* now, u32 seq_off) {
     view.tk_n = take.tk_n;
     view.open = wh_take_open_note(&take, lq);
     view.t_q = wh_take_time(&take, lq);
+    view.beat = 0u;
     u32 live_note = b >> 16;
     view.sounding = sounding && last_heard != 0u ? 1u : 0u;
     view.live_note = view.sounding ? live_note : last_heard;
@@ -761,6 +763,11 @@ static void page_paint(const Op1fFrame* now, u32 seq_off) {
         else if (state == (u32)WH_TAKE_ARMED) hint = WH_HINT_ARMED;
     } else if (notice && (int)(fno - notice_until) < 0) hint = notice;
     view.hint = hint;
+    if (state == (u32)WH_TAKE_ARMED && hint == (u32)WH_HINT_ARMED) {   // listening, no note yet: the unit's beat
+        if (!beat_on) { beat_on = 1u; beat_q0 = lq; }
+        view.t_q = wh_since(lq, beat_q0);
+        view.beat = 1u;
+    } else if (state != (u32)WH_TAKE_ARMED) beat_on = 0u;   // running: the take's own time (the first note is beat one)
     view.bpm = notice_bpm;
     view.shift = now->shift != 0u;
     view.seq_off = seq_off;

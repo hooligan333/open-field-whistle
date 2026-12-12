@@ -3,15 +3,19 @@
 whistle is a sequencer for the OP-1 Field that listens to you. Whistle, hum or sing a tune at the unit: whistle turns
 it into timed notes, lets the four knobs mend single notes, and plays the piece in a loop while you hold a key.
 
-Version 3, `whistle.pack`, 68,120 bytes, SHA-256 `e0e1b66d0b5e538fdf76ef8d418daebaa6f5e5aa21817a23e4ce3bb976f9f8bf`.
+Version 4, `whistle.pack`, 68,208 bytes, SHA-256 `c55606f0d04558d0ec8e7cbdd66946fc853ef5002ec1ba7956d671410b937255`.
 It was built against open-field 0.46 (commit 36d3d96, base 67). It is a level-6 pack: a sequencer and a sound stage
 that listens at the master's input. It plays only through the base's note calls and changes no place of the firmware.
 
-**Version 3 has not run on a unit yet.** It was built and tested on a computer and started once in an emulator.
-Versions 1 and 2 ran on one unit. Treat version 3 as a test build: [TESTING.md](../TESTING.md) says what to try.
+**Versions 3 and 4 have not run on a unit yet.** It was built and tested on a computer and started once in an emulator.
+Versions 1 and 2 ran on one unit. Treat version 4 as a test build: [TESTING.md](../TESTING.md) says what to try.
 
 Keys and knobs are named by place: `T1` to `T4` are the four keys under the screen, from the left. The knobs, from
 the left, are blue, ochre, grey and orange.
+
+## New in version 4
+
+- **The beat dots run while it listens.** Four dots at the right show the beat at the unit's tempo from the moment it listens; the first note you make is beat one.
 
 ## New in version 3
 
@@ -50,8 +54,8 @@ shows a roll: time runs left to right, pitch runs upward. With no piece yet the 
 ## Recording
 
 1. Press `T1`. The page shows "wait" for a moment while it sets up. Then it says "whistle a note to start".
-2. Whistle, hum or sing. **The first note you make starts the take and is beat one.** From then four dots at the
-   right of the page show the beat at the unit's tempo. Nothing clicks: the microphone would hear it.
+2. Whistle, hum or sing. **The first note you make starts the take and is beat one.**
+   Four dots at the right show the beat at the unit's tempo from the moment it listens; the first note you make is beat one. Nothing clicks: the microphone would hear it.
 3. The page shows the note it hears, how sharp or flat it is, and the level.
 4. Press `T1` again to end the take.
 
@@ -142,8 +146,8 @@ Known from the unit (version 1, OS 1.7.3, open-field 0.46):
 
 Known from the unit (version 2): the faults that version 3 answers (above).
 
-Checked on the computer for version 3: the tests of the tracker (193), the take (192), the player (76), the editor (60)
-and the page (81), and a whole-pack simulation (1,432), 0 failed. One start in an emulator: placed as version 3, the
+Checked on the computer for version 4: the tests of the tracker (193), the take (192), the player (76), the editor (60)
+and the page (81), and a whole-pack simulation (1,432), 0 failed. One start in an emulator: placed as version 4, the
 stage declared at 38,000 cycles, no error line.
 
 Not known yet:

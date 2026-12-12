@@ -58,6 +58,7 @@ struct WhView {
     unsigned unit;          // its unit
     unsigned bpm;           // with WH_HINT_TIDIED: the tempo the take was whistled at, 20..400
     unsigned mode;          // the listening mode: 0 any, 1 whistle, 2 voice (the tracker's WH_MODE_*); else any
+    unsigned beat;          // armed and listening: the dots run on t_q, q since listening began
 };
 
 // The base's three paint calls less the canvas (build_r6e_card.h op1f_paint_box, _line, _text); the pack binds them.
@@ -319,7 +320,7 @@ static inline void wh_band_take(const WhPaint* pt, const WhView* v, unsigned run
     unsigned h = v->hint;
     if (h >= WH_HINT_STAGE_OFF && h <= WH_HINT_ARMED)
         pt->text(WH_TUNE_X, 68, WH_HINT_TEXT[h], h <= WH_HINT_NO_INPUT ? (unsigned)WH_C_RED : (unsigned)WH_C_LIGHT, 1);
-    unsigned lit = running ? (t >> 5) & 3u : 4u;   // t in q: a beat is 32 q
+    unsigned lit = running || v->beat ? (t >> 5) & 3u : 4u;   // t in q: a beat is 32 q; armed: from listening
     for (unsigned d = 0; d < 4u; d++) {   // a dot: 12 x 12, its corners cut by 2
         int x = WH_DOTS_X + (int)(d * 36u);
         unsigned c = d == lit ? (unsigned)WH_C_LIGHT : (unsigned)WH_C_DARK2;

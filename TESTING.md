@@ -1,6 +1,6 @@
-# Testing whistle 3
+# Testing whistle 4
 
-Thank you for trying it. Version 3 has not run on a unit yet, so every report helps, also "it worked". A round takes
+Thank you for trying it. Versions 3 and 4 have not run on a unit yet, so every report helps, also "it worked". A round takes
 about half an hour. Read [README.md](README.md) first (install, the keys, the knobs).
 
 `T1` to `T4` are the four keys under the screen, from the left. The knobs, from the left: blue, ochre, grey, orange.
@@ -19,6 +19,7 @@ Give each step a letter in your report and say ok, odd, failed or not done.
 - **A. Putting it on.** Copy `whistle.pack` into `packs` in disk mode, switch off and on. Did the unit come up? If it
   did not, hold the help key while switching on and say so.
 - **B. The page.** Synth, sequencer list, `whistle`. Hold `shift`: the word over `T4` shows the listening mode.
+- **B2. The dots before a note.** Press `T1`. When "whistle a note to start" shows, stay silent for two bars. The four dots at the right should run at the unit's tempo before any note. Then whistle a note: it is beat one. Say if the dots ran and kept the tempo.
 - **C. Whistled tunes.** Mode "whistle" (`shift` + `T4`). Set the scale and root by hand (`shift` + ochre knob,
   `shift` + grey knob). For each tune: `T1`, whistle it, `T1`, then hold a key to play it back. Simple tunes are
   best, for example:

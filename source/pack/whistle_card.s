@@ -21,7 +21,7 @@ op1f_card_whistle_level:
 .global op1f_card_whistle
 .type op1f_card_whistle, STT_OBJECT
 op1f_card_whistle:
-    .long 0x44524143, 64, 6, 3
+    .long 0x44524143, 64, 6, 4
     .ascii "whistle"
     .fill 9, 1, 0
     .long whistle_frame

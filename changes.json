@@ -1,4 +1,8 @@
 {"changes": [
+  {"version": 4, "date": "2026-12-11", "items": [
+    "Test build, not yet run on a unit: after T1 the four beat dots run at the unit's tempo while it waits for a note.",
+    "The first note you whistle, hum or sing is still beat one."
+  ]},
   {"version": 3, "date": "2026-12-11", "items": [
     "Test build, not yet run on a unit: press T1, whistle, hum or sing a tune, press T1, then hold a key to play it in a loop.",
     "A long note ends only when the sound falls near the room's level; to repeat a note, leave a short silence.",

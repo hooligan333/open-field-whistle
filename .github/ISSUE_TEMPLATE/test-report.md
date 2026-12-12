@@ -1,6 +1,6 @@
 ---
 name: Test report
-about: How whistle 3 went on your OP-1 Field
+about: How whistle 4 went on your OP-1 Field
 title: "Test report: "
 ---
 
