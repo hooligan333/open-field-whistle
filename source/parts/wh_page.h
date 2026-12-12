@@ -57,7 +57,7 @@ struct WhView {
     unsigned playing;       // the tick plays the piece
     unsigned unit;          // its unit
     unsigned bpm;           // with WH_HINT_TIDIED: the tempo the take was whistled at, 20..400
-    unsigned mode;          // the listening mode: 0 any, 1 whistle, 2 voice (the tracker's WH_MODE_*); else any
+    unsigned mode;          // the listening mode: 0 any, 1 whistle (the tracker's WH_MODE_*); else any
     unsigned beat;          // armed and listening: the dots run on t_q, q since listening began
 };
 
@@ -73,7 +73,7 @@ static const unsigned short WH_K[32] = { 3584, 1792, 1194, 896, 716, 597, 512, 4
     238, 224, 210, 199, 188, 179, 170, 162, 155, 149, 143, 137, 132, 128, 123, 119, 115, 112 };
 static const char WH_LETTER[13] = "CCDDEFFGGAAB";      // a pitch class's letter; a sharp when bit pc of 0x54a
 static const char WH_SCALE_NAME[WH_SCALES][9] = { "no scale", "major", "minor", "maj pent", "min pent", "blues", "auto" };
-static const char WH_MODE_NAME[3][8] = { "any", "whistle", "voice" };   // the listening modes' words
+static const char WH_MODE_NAME[2][8] = { "any", "whistle" };   // the listening modes' words
 static const char WH_HINT_TEXT[WH_HINT_COUNT][31] = { "", "stage off: see log", "no input: choose mic", "wait",
     "whistle a note to start", "64 notes: the take ended", "32 bars: the take ended", "tidied: you whistled at ",
     "no steady pulse: kept as heard" };
@@ -122,7 +122,7 @@ static inline char* wh_put_scale(char* b, unsigned scale, unsigned root) {   // 
     if (scale == (unsigned)WH_SCALE_AUTO) { *b++ = ' '; b = wh_put_root(b, root); }
     return b;
 }
-static inline const char* wh_mode_name(unsigned mode) { return WH_MODE_NAME[mode < 3u ? mode : 0u]; }
+static inline const char* wh_mode_name(unsigned mode) { return WH_MODE_NAME[mode == 1u ? 1u : 0u]; }
 static inline void wh_txt_mode(char* b, unsigned mode) {   // the take's band: "mode whistle", at most 12
     b = wh_put_s(b, "mode "); b = wh_put_s(b, wh_mode_name(mode)); *b = 0;
 }

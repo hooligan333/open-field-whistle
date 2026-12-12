@@ -3,15 +3,22 @@
 whistle is a sequencer for the OP-1 Field that listens to you. Whistle, hum or sing a tune at the unit: whistle turns
 it into timed notes, lets the four knobs mend single notes, and plays the piece in a loop while you hold a key.
 
-Version 4, `whistle.pack`, 68,208 bytes, SHA-256 `c55606f0d04558d0ec8e7cbdd66946fc853ef5002ec1ba7956d671410b937255`.
+Version 5, `whistle.pack`, 67,852 bytes, SHA-256 `93ed6e8380be16324e6c258c93c432c306664fea22caec3f1a211dfe3877760b`.
 It was built against open-field 0.46 (commit 36d3d96, base 67). It is a level-6 pack: a sequencer and a sound stage
 that listens at the master's input. It plays only through the base's note calls and changes no place of the firmware.
 
-**Versions 3 and 4 have not run on a unit yet.** It was built and tested on a computer and started once in an emulator.
-Versions 1 and 2 ran on one unit. Treat version 4 as a test build: [TESTING.md](../TESTING.md) says what to try.
+**Versions 3, 4 and 5 have not run on a unit yet.** It was built and tested on a computer and started once in an emulator.
+Versions 1 and 2 ran on one unit. Treat version 5 as a test build: [TESTING.md](../TESTING.md) says what to try.
 
 Keys and knobs are named by place: `T1` to `T4` are the four keys under the screen, from the left. The knobs, from
 the left, are blue, ochre, grey and orange.
+
+## New in version 5
+
+- **No "voice" mode.** `shift` + `T4` now toggles the listening mode between any and whistle (not while recording).
+  "voice" gave the same notes as "any" on the test recordings. "whistle" stays: it ignores low sounds such as a room
+  drone. The notes in any and in whistle are exactly as in version 4. A piece saved in mode "voice" by version 3 or 4
+  loads as "any".
 
 ## New in version 4
 
@@ -26,10 +33,9 @@ steady low sound (B2, about 117 Hz) taken as a note. Version 3 answers that.
   A breath dip of up to about 18 dB stays one note. To repeat a note, leave a real short silence.
 - **Fewer overtone jumps.** The tracker checks whether a lower band hears the real, lower pitch before it trusts a
   higher one, and holds a note through brief weak spots.
-- **Listening mode.** `shift` + `T4` steps any, whistle, voice (not while recording). With `shift` held, the word
-  over `T4` shows the mode. While recording the page shows "mode whistle" or "mode voice". "whistle" ignores low
-  sounds (a room drone, a hum). "voice" ignores high ones (for humming and singing). "any" is as before. It is kept
-  with the piece.
+- **Listening mode.** `shift` + `T4` toggles any and whistle (not while recording). With `shift` held, the word
+  over `T4` shows the mode. While recording the page shows "mode whistle" or "mode any". "whistle" ignores low
+  sounds (a room drone, a hum). "any" is as before. It is kept with the piece. (Version 3 and 4 also had "voice"; it is gone in version 5.)
 - **Scale "auto"** (last in the scale list, `shift` + ochre knob). At the take's end the pack picks the key and sets
   the root; the knobs' line shows e.g. "auto G". It is experimental: on the test recordings it was checked on, it
   named fewer notes right (143 of 192) than a scale and root set by hand (171 of 192; no scale: 132). **Set the scale
@@ -81,7 +87,7 @@ They work when you are not recording.
 | grey | the note's start, one grid step a click | the root note, C to B |
 | orange | the note's length, one grid step a click | the piece's length in bars |
 
-- **`shift` + `T4`** steps the listening mode: any, whistle, voice (not while recording).
+- **`shift` + `T4`** toggles the listening mode: any, whistle (not while recording).
 - **`T2`** adds a copy of the chosen note right after it. **`T3`** deletes the chosen note. **`shift` + `T3`**
   clears the whole piece. The grid, scale and root stay.
 - The line at the foot of the page names the four knobs. The labels over `T1` to `T3` show what they do now.
@@ -132,7 +138,7 @@ for the scale.
 
 The piece and the settings (grid, scale, root, bars, tidy or raw, and the listening mode) are kept in a file,
 `whistle.bin`, in the pack's own folder. They are there after a restart. The file is written about a second and a
-half after a change. Version 3 writes the form WHS4 and reads what versions 1 and 2 kept. Version 2 cannot read
+half after a change. Version 5 writes the form WHS4 and reads what versions 1 to 4 kept (a piece kept in mode "voice" comes back in mode "any"). Version 2 cannot read
 WHS4: going back to it empties the piece, and its next write replaces `whistle.bin`.
 
 ## What is known, and what is not
@@ -146,8 +152,8 @@ Known from the unit (version 1, OS 1.7.3, open-field 0.46):
 
 Known from the unit (version 2): the faults that version 3 answers (above).
 
-Checked on the computer for version 4: the tests of the tracker (193), the take (192), the player (76), the editor (60)
-and the page (81), and a whole-pack simulation (1,432), 0 failed. One start in an emulator: placed as version 4, the
+Checked on the computer for version 5: the tests of the tracker (193), the take (192), the player (76), the editor (61)
+and the page (83), and the host's tests with a whole-pack simulation (1,456), 0 failed. One start in an emulator: placed as version 5, the
 stage declared at 38,000 cycles, no error line.
 
 Not known yet:

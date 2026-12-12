@@ -1,5 +1,5 @@
-// whistle 3: the editor, the take's copy and the file's form (in whistle 3 the listening mode is kept in the file,
-// WHS4, and the take's copy may set the root found).
+// whistle 3: the editor, the take's copy and the file's form (the listening mode is kept in the file, WHS4, and the
+// take's copy may set the root found; whistle 5: the modes are any and whistle only).
 // Portable and freestanding: no library, no / and no %, no float, no 64-bit, no static object, no recursion.
 // Functions on a WhPiece (wh_piece.h: a note's start and length kept in q, quarter units; `loop` in units) and the
 // frame's chosen note `sel`. Only the frame calls them.
@@ -31,8 +31,9 @@ enum {
     WH_FILE_BYTES = 272,     // 'W' 'H' 'S' '4', n, quant, scale, root, loop (2 bytes, low first), tidy, mode, 4 zero
     WH_FILE_HEAD = 16,       // bytes, then the 64 note words, each low byte first
     WH_ADD_PITCH = 72,       // T2 with no piece: C5
-    WH_LISTEN_MODES = 3,     // the listening modes: 0 any, 1 whistle, 2 voice, the tracker's WH_MODE_* values
+    WH_LISTEN_MODES = 2,     // the listening modes: 0 any, 1 whistle, the tracker's WH_MODE_* values
                              // (core/wh_track.h; the pack holds them equal)
+    WH_FILE_MODES = 3,       // the file's byte 11 under this is good: 0, 1, and 2 (whistle 3 and 4's voice, read as any)
     WH_ROOT_KEEP = 12        // wh_edit_take's root when the take found none: the piece's root stays
 };
 
@@ -249,15 +250,13 @@ static inline unsigned wh_edit_tidy(WhPiece *p) {
     return v;
 }
 
-// Shift + T4: the listening mode stepped once a press, any, whistle, voice, any ...: `mode` moved on by
-// `presses` (a count of presses, any value: taken modulo 3 by shifts and subtractions). A mode out of 0..2 is taken
+// Shift + T4: the listening mode stepped once a press, any, whistle, any ...: `mode` moved on by
+// `presses` (a count of presses, any value: an odd count toggles). A mode out of 0..1 is taken
 // as any. Not a piece word: the frame keeps it, writes it to the file (wh_file_make) and hands it to the stage at
 // each arming. Answers the new mode.
 static inline unsigned wh_edit_mode(unsigned mode, unsigned presses) {
-    for (int s = 30; s >= 0; s--)
-        if (presses >= (3u << s)) presses -= 3u << s;
     unsigned m = mode < WH_LISTEN_MODES ? mode : 0u;
-    for (; presses > 0; presses--) m = m + 1u < WH_LISTEN_MODES ? m + 1u : 0u;
+    if (presses & 1u) m = m ^ 1u;
     return m;
 }
 
@@ -406,6 +405,7 @@ static inline unsigned wh_file_note(unsigned w, unsigned whs2) {
 // A good file becomes the piece in one mask section, its listening mode is written to *mode (the frame's own word,
 // after the section) and it answers 0 (the frame sets sel to 0); a file refused answers the code of the first rule
 // broken (WH_FILE_*) and leaves the piece and *mode untouched (the frame then calls wh_edit_empty, mode any).
+// broken (WH_FILE_*) and leaves the piece and *mode untouched (the frame then calls wh_edit_empty, mode any).
 static inline int wh_file_read(WhPiece *p, const unsigned char *in, unsigned bytes, unsigned *mode) {
     if (bytes != WH_FILE_BYTES) return WH_FILE_SIZE;
     if (in[0] != 'W' || in[1] != 'H' || in[2] != 'S' || (in[3] != '4' && in[3] != '3' && in[3] != '2')) return WH_FILE_MAGIC;
@@ -419,7 +419,7 @@ static inline int wh_file_read(WhPiece *p, const unsigned char *in, unsigned byt
     unsigned tidy = whs2 ? 1u : in[10];
     if (tidy > 1) return WH_FILE_TIDY;
     unsigned md = whs4 ? in[11] : 0u;
-    if (md >= WH_LISTEN_MODES) return WH_FILE_MODE;
+    if (md >= WH_FILE_MODES) return WH_FILE_MODE;
     for (unsigned k = whs2 ? 10u : whs4 ? 12u : 11u; k < WH_FILE_HEAD; k++) if (in[k] != 0) return WH_FILE_PAD;
     unsigned last = 0;
     for (unsigned k = 0; k < WH_NOTES_MOST; k++) {
@@ -441,6 +441,6 @@ static inline int wh_file_read(WhPiece *p, const unsigned char *in, unsigned byt
     wh_put(p, &p->root, root);
     wh_put(p, &p->tidy, tidy);
     WH_UNMASK();
-    *mode = md;
+    *mode = md < WH_LISTEN_MODES ? md : 0u;   // 2, whistle 3 and 4's voice: any
     return WH_FILE_GOOD;
 }

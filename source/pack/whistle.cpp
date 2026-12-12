@@ -1,10 +1,10 @@
-// whistle, version 4: a level-6 pack, a sequencer for the
+// whistle, version 5: a level-6 pack, a sequencer for the
 // synth that takes a melody from the microphone. A sound stage at the master's input reads the firmware's input
 // block, finds the notes and hands them to the frame as words stamped in q (a 1/128 note) by the frame they began
 // or ended in; the frame keeps the take as heard and tidies it at its end (one tuning, ornaments joined,
 // the whistler's pulse fitted to the unit's when T4 says "tidy"), then lays it on the piece; the knobs mend single
 // notes; a held key plays the piece in a loop. Whistle 3: with the scale auto the take's root found is
-// the piece's; shift + T4 steps the listening mode (any, whistle, voice), kept in the file and handed to the tracker
+// the piece's; shift + T4 toggles the listening mode (any, whistle), kept in the file and handed to the tracker
 // at each arming.
 //
 // Threads (H = the tree's module/build_r6e_card.h):
@@ -82,7 +82,7 @@ static u32 edit_was;
 #include "../parts/wh_page.h"
 
 // The listening modes are the tracker's (the page's words and the file's byte hold the same numbers).
-static_assert(WH_MODE_ANY == 0 && WH_MODE_WHISTLE == 1 && WH_MODE_VOICE == 2 && WH_LISTEN_MODES == 3, "the modes' numbers");
+static_assert(WH_MODE_ANY == 0 && WH_MODE_WHISTLE == 1 && WH_LISTEN_MODES == 2, "the modes' numbers");
 
 static const char LOG_FILE[] = "op1f/whistle.cpp";             // the log shows "whistle"
 static const char FILE_NAME[] = "whistle.bin";
@@ -567,7 +567,7 @@ static void edit_note_value(u32 kind) {     // 1 pitch, 2 start, 3 len: the chos
 
 // The editor: the knobs' steps (the turn rule of wh_steps), T2, T3, shift + T3; and T4: tidy switched
 // once for each press (an even count in one frame leaves it), kept with the piece, for the NEXT take; shift + T4
-// (any, whistle, voice): the listening mode stepped once a press, kept in the file, for the next arming.
+// (any, whistle): the listening mode toggled once a press, kept in the file, for the next arming.
 static void editor(const u32* turn, const u32* turn_s, u32 add, u32 del, u32 clear, u32 t4, u32 modes) {
     int s = wh_steps(turn[0], &seen_turn[0]);
     if (s) sel = wh_edit_select(&piece, sel, s);
@@ -649,25 +649,25 @@ static void file_read_step() {
         sel = 0;
         if (why == 0) {
             listen_mode = md;
-            op1f_log(3, LOG_FILE, 1, "whistle: on (version 4). %u notes, %u bars read from whistle.bin; mode %s", piece.n,
+            op1f_log(3, LOG_FILE, 1, "whistle: on (version 5). %u notes, %u bars read from whistle.bin; mode %s", piece.n,
                      bars_of(piece.loop), wh_mode_name(md));
         } else {
             wh_edit_empty(&piece);
             listen_mode = 0;
-            op1f_log(2, LOG_FILE, 1, "whistle: on (version 4). the file is not used (%s)",
+            op1f_log(2, LOG_FILE, 1, "whistle: on (version 5). the file is not used (%s)",
                      FILE_WHY[why > 0 && why < 17 ? why : 1]);
         }
         read_done = 1;
     } else if (r == OP1F_NO_FILE) {
-        log_line(3, 1, "whistle: on (version 4). no file yet");
+        log_line(3, 1, "whistle: on (version 5). no file yet");
         read_done = 1;
     } else if (r == OP1F_TOO_LARGE) {
-        log_line(2, 1, "whistle: on (version 4). the file is not used (too large)");
+        log_line(2, 1, "whistle: on (version 5). the file is not used (too large)");
         read_done = 1;
     } else {
         read_tries = read_tries + 1u;
         if ((r != OP1F_NOT_NOW && r != OP1F_FAILED) || read_tries >= (u32)READ_TRIES) {
-            op1f_log(2, LOG_FILE, 1, "whistle: on (version 4). the file could not be read (%d)", r);
+            op1f_log(2, LOG_FILE, 1, "whistle: on (version 5). the file could not be read (%d)", r);
             no_write = 1;                                                  // nothing written at this start
             read_done = 1;
         }

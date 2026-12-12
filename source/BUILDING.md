@@ -1,12 +1,12 @@
 # Building whistle.pack
 
-This folder holds what builds `whistle.pack`, version 4, and nothing else:
+This folder holds what builds `whistle.pack`, version 5, and nothing else:
 
 | Path | What |
 | --- | --- |
 | `pack/whistle.cpp` | The pack: the stage, the keys, the tick, the frame, the file, the log and the page's binding |
 | `pack/whistle_card.s` | The pack's card, written by `tools/pack_build.py card` from the recipe |
-| `pack/recipe.json` | The recipe: name, version 4, the sources, the card (level 6, the sequencer and the stage asks) |
+| `pack/recipe.json` | The recipe: name, version 5, the sources, the card (level 6, the sequencer and the stage asks) |
 | `core/wh_types.h`, `wh_tables.h`, `wh_track.h`, `wh_notes.h` | The pitch tracker and the note finder |
 | `parts/wh_piece.h`, `wh_edit.h`, `wh_play.h`, `wh_take.h`, `wh_page.h` | The piece, the editor and file, the player, the take and its tidying, the page |
 

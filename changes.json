@@ -1,4 +1,7 @@
 {"changes": [
+  {"version": 5, "date": "2026-12-12", "items": [
+    "Removed the 'voice' listening mode; shift + T4 now toggles any and whistle. Pieces saved in voice load as any."
+  ]},
   {"version": 4, "date": "2026-12-11", "items": [
     "Test build, not yet run on a unit: after T1 the four beat dots run at the unit's tempo while it waits for a note.",
     "The first note you whistle, hum or sing is still beat one."

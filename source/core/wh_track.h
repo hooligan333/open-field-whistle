@@ -81,11 +81,11 @@ enum {
     WH_LP = 7,             // the front end's low-pass shift (corner about 55 Hz) ...
     WH_LP_WHISTLE = 4,     // ... in WH_MODE_WHISTLE (corner about 440 Hz)
     WH_LEND1_WHISTLE = 27, // WH_MODE_WHISTLE: band 1 searches lags 10..27 (408 Hz and up) ...
-    WH_LO_WHISTLE = 6750,  // ... and answers nothing under 6750 cents (400 Hz)
-    WH_HI_VOICE = 8550     // WH_MODE_VOICE: band 0 off, nothing over 8550 cents (1,130 Hz)
+    WH_LO_WHISTLE = 6750   // ... and answers nothing under 6750 cents (400 Hz)
 };
-// The range modes (wh_track_mode). The mode survives wh_track_reset; all-zero bytes are WH_MODE_ANY.
-enum { WH_MODE_ANY = 0, WH_MODE_WHISTLE = 1, WH_MODE_VOICE = 2 };
+// The range modes (wh_track_mode). The mode survives wh_track_reset; all-zero bytes are WH_MODE_ANY; a value other
+// than WH_MODE_WHISTLE is any (whistle 5: whistle 3 and 4's mode voice, 2, is gone).
+enum { WH_MODE_ANY = 0, WH_MODE_WHISTLE = 1 };
 enum { WH_WHY_VOICED, WH_WHY_SILENT, WH_WHY_NODIP, WH_WHY_PAST, WH_WHY_ABOVE, WH_WHY_RANGE, WH_WHY_WARM, WH_WHY_GATE,
        WH_WHY_OFF };
 
@@ -153,19 +153,18 @@ static inline void wh_track_reset(WhTrack *t) {
     t->step = 0; t->lag = 1; t->live = 0; t->sh = 0; t->seq = 0; t->lev = 0; t->lastb = 0; t->heard = 0; t->tone_ok = 1; t->pad3 = 0;
     t->d[0] = 0; t->S[0] = 0;
     t->hc = 0; t->hage = 255;
-    if (t->mode > WH_MODE_VOICE) t->mode = WH_MODE_ANY;   // the mode is kept (all-zero bytes: WH_MODE_ANY)
+    if (t->mode > WH_MODE_WHISTLE) t->mode = WH_MODE_ANY;   // the mode is kept (all-zero bytes: WH_MODE_ANY)
 }
 
 // Whistle 3: the range mode, said once an arming (before or after wh_track_reset; the reset keeps it). WH_MODE_ANY (the
 // default): bands 0, 1, 2. WH_MODE_WHISTLE: bands 0 and 1, nothing under 400 Hz, the front end's high-pass at about
-// 440 Hz. WH_MODE_VOICE: bands 1 and 2, nothing over 1,130 Hz, the band below taken whenever it hears f/2, f/3 or f/4.
-// A band that is off does no work (its five blocks of the round only feed its ring).
+// 440 Hz. Any other value is WH_MODE_ANY. A band that is off does no work (its five blocks of the round only feed its ring).
 static inline void wh_track_mode(WhTrack *t, int m) {
-    t->mode = (uint8_t)(m == WH_MODE_WHISTLE || m == WH_MODE_VOICE ? m : WH_MODE_ANY);
+    t->mode = (uint8_t)(m == WH_MODE_WHISTLE ? m : WH_MODE_ANY);
 }
 // 1 when band k is on in the mode
 static inline int wh_band_on(const WhTrack *t, int k) {
-    return t->mode == WH_MODE_ANY || (t->mode == WH_MODE_WHISTLE ? k < 2 : k > 0);
+    return (t->mode != WH_MODE_WHISTLE) | (k < 2);
 }
 
 // floor(256 * num / den) clamped to 256, by a shift-subtract loop. den > 0, num and den under 2^31.
@@ -350,10 +349,10 @@ static inline int32_t wh_l32_of(int k, int32_t c) {
 }
 
 // The cross-band check, in band k's own job (k = 1, 2), after its own pick: the band above (its job is done earlier in the
-// round) is voiced at f with a dip that is not clean (clarity WH_XB_CLEAN or more; in WH_MODE_VOICE any), and in band
+// round) is voiced at f with a dip that is not clean (clarity WH_XB_CLEAN or more), and in band
 // 2's job band 0 is not voiced (band 1 answers the round). For m = 4, 3, 2 in turn: this band's lag of f/m (from the
 // cents table) and its neighbours; the least d of them must be a local minimum under WH_THR16 / 16 of the running
-// mean and (but in WH_MODE_VOICE) under band above's clarity plus the slack of wh_xb, its pitch (between the samples)
+// mean and under band above's clarity plus the slack of wh_xb, its pitch (between the samples)
 // within WH_XB_TOL of f/m, and the sub-lag test must hold (3 lags in all a frame). The first m that holds is the
 // candidate: b->xm, b->xc, b->xcl. Bounded: 2 table searches of 11 steps, 3 candidates of about 130 instructions,
 // 3 sub-lags of about 170, one wh_dn: about 1,250 Blackfin instructions at most, in a job's last block.
@@ -364,8 +363,7 @@ static inline void wh_xcand(WhTrack *t, int k, int lend) {
     const uint32_t *d = t->d;
     b->xm = 0; b->xg = 0;
     if (!WH_XB_ON || k < 1 || !t->live || !a->voiced || (k == 2 && t->b[0].voiced)) return;
-    int voice = t->mode == WH_MODE_VOICE;
-    if (a->clarity < WH_XB_CLEAN && !voice) return;
+    if (a->clarity < WH_XB_CLEAN) return;
     int32_t l2 = wh_l32_of(k, (int32_t)a->cents - 1200), l4 = 0;
     if (!l2) { l4 = wh_l32_of(k, (int32_t)a->cents - 2400); if (!l4) return; }
     int left = 3;
@@ -378,7 +376,7 @@ static inline void wh_xcand(WhTrack *t, int k, int lend) {
         if (d[n - 1] < d[n] || d[n + 1] < d[n]) continue;                          // not a local minimum
         uint32_t dn = d[n] * (uint32_t)n;
         if (dn >= (t->S[n] >> 4) * WH_THR16) continue;                             // not a dip
-        if (!voice && dn >= (t->S[n] >> 8) * (uint32_t)(a->clarity + (m == 2 ? (int)WH_XB_SLACK2 : (int)WH_XB_SLACK)))
+        if (dn >= (t->S[n] >> 8) * (uint32_t)(a->clarity + (m == 2 ? (int)WH_XB_SLACK2 : (int)WH_XB_SLACK)))
             continue;                                                               // wh_xb would refuse it
         int32_t l32 = 32 * n + wh_offset(d[n - 1], d[n], d[n + 1]);
         if (l32 < WH_L32_MIN || l32 > WH_L32_MAX) continue;
@@ -456,9 +454,7 @@ static inline int wh_pick(WhTrack *t, int k, uint16_t *cents, uint16_t *clar, in
     if (l32 < WH_L32_MIN || l32 > WH_L32_MAX) { WH_TRACE(k, WH_WHY_RANGE); return 0; }
     int32_t c = (int32_t)WH_CENTS[l32 - WH_L32_MIN] - 2400 * k;
     if (c < WH_CENTS_LO || c > WH_CENTS_HI) { WH_TRACE(k, WH_WHY_RANGE); return 0; }
-    if ((t->mode == WH_MODE_WHISTLE && c < WH_LO_WHISTLE) || (t->mode == WH_MODE_VOICE && c > WH_HI_VOICE)) {
-        WH_TRACE(k, WH_WHY_RANGE); return 0;
-    }
+    if (t->mode == WH_MODE_WHISTLE && c < WH_LO_WHISTLE) { WH_TRACE(k, WH_WHY_RANGE); return 0; }
     if (held && (c > (int32_t)t->hc + WH_HOLD_TOL || c < (int32_t)t->hc - WH_HOLD_TOL)) {   // the hold's dip is not the note's
         *dip = 0; WH_TRACE(k, WH_WHY_NODIP); return 0;
     }
@@ -547,11 +543,10 @@ static inline void wh_front(WhTrack *t, const int32_t *in128) {
 // The cross-band check at block 15: band u, the band below the first voiced band b, found in its own job
 // a candidate at f/2, f/3 or f/4 of b's f that passes its gate (wh_xcand); b's dip is not clean (clarity WH_XB_CLEAN
 // or more: an overtone's dip is broken by the other harmonics, a whistle's is clean) and the candidate's clarity is
-// under b's plus WH_XB_SLACK (f/2: WH_XB_SLACK2): b heard an overtone, u answers the pitch. In WH_MODE_VOICE the
-// candidate is taken whenever there is one. About 10 operations a frame.
-static inline int wh_xb(const WhTrack *t, const WhBand *b, const WhBand *u) {
+// under b's plus WH_XB_SLACK (f/2: WH_XB_SLACK2): b heard an overtone, u answers the pitch. About 10 operations a
+// frame.
+static inline int wh_xb(const WhBand *b, const WhBand *u) {
     if (!u->xm || !u->xg) return 0;
-    if (t->mode == WH_MODE_VOICE) return 1;
     return b->clarity >= WH_XB_CLEAN && u->xcl < b->clarity + (u->xm == 2 ? (int)WH_XB_SLACK2 : (int)WH_XB_SLACK);
 }
 
@@ -579,7 +574,7 @@ static inline int wh_track_block(WhTrack *t, const int32_t *in128, WhFrame *out)
         uint16_t c = b->cents, cl = b->clarity;
         if (WH_UP_ON && k < 2 && u->voiced && oc <= 100 && oc >= -100 && u->clarity + WH_UP256 < b->clarity) {
             b = u; k++; c = b->cents; cl = b->clarity;
-        } else if (WH_XB_ON && k < 2 && wh_xb(t, b, u)) {   // cross-band check: b heard an overtone, u's candidate answers
+        } else if (WH_XB_ON && k < 2 && wh_xb(b, u)) {   // cross-band check: b heard an overtone, u's candidate answers
             b = u; k++; c = b->xc; cl = b->xcl;
         }
         out->voiced = 1; out->band = (uint8_t)k; out->cents = c; out->clarity = cl;

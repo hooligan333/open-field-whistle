@@ -8,8 +8,8 @@ The page with a piece of 14 notes in 4 bars, note 1 chosen. The build's render o
 
 ## Status
 
-- **A test build.** This is version 4, `whistle.pack`, 68,208 bytes, SHA-256 `c55606f0d04558d0ec8e7cbdd66946fc853ef5002ec1ba7956d671410b937255`. It is here so that people can test it. It is not listed on open-field's install page.
-- **Versions 3 and 4 have not run on a unit yet.** It was built and checked on a computer (the tests of its parts and a whole-pack simulation, 0 failed) and started once in an emulator, with no error line.
+- **A test build.** This is version 5, `whistle.pack`, 67,852 bytes, SHA-256 `93ed6e8380be16324e6c258c93c432c306664fea22caec3f1a211dfe3877760b`. It is here so that people can test it. It is not listed on open-field's install page.
+- **Versions 3, 4 and 5 have not run on a unit yet.** It was built and checked on a computer (the tests of its parts and a whole-pack simulation, 0 failed) and started once in an emulator, with no error line.
 - **Versions 1 and 2 ran on one unit**, by hand (OP-1 Field, OS 1.7.3, open-field 0.46). Version 1 loaded beside 55 other packs, kept its listening inside the cost it declares, and heard whistled and hummed tunes, but its notes came out messy. Version 2's round found one long note split into several, the tracker stuck on an overtone, and a steady low drone (B2, about 117 Hz) taken as a note. Version 3 answers that round.
 - **It needs open-field 0.46 (base 67) on OS 1.7.3.** It reads the unit's input at one place in the firmware's memory. That place was found by a probe pack that logged the input block on a unit with OS 1.7.3: it holds the live microphone. On other firmware that place may hold something else, so the pack does not belong there.
 - **The synth's sound must not be `amp` or `vocoder`.** Those take the input for themselves.
@@ -49,7 +49,7 @@ Recording: A6 heard, the beat dots at the first beat, "mode whistle" under them.
 
 **The keys:** `T1` records and ends a take. `T2` adds a copy of the chosen note right after it. `T3` deletes the chosen note; `shift` + `T3` clears the whole piece (the grid, scale and root stay). `T4` switches **tidy** and **raw** for the next take: tidy fits your own steady pulse to the unit's tempo (the page then says e.g. "tidied: you whistled at 124"); raw keeps the notes as heard.
 
-**`shift` + `T4`: the listening mode.** It steps any, whistle, voice (not while recording). "whistle" ignores low sounds (a room drone, a hum). "voice" ignores high ones (for humming and singing). "any" listens to both. With `shift` held, the word over `T4` shows the mode. It is kept with the piece.
+**`shift` + `T4`: the listening mode.** It toggles any and whistle (not while recording). "whistle" ignores low sounds (a room drone, a hum). "any" listens to everything. A piece saved in the old mode "voice" loads as "any". With `shift` held, the word over `T4` shows the mode. It is kept with the piece.
 
 ![shift held: the word over T4 shows the mode](pictures/whistle-shift-mode.png)
 
@@ -85,12 +85,12 @@ Tests on a unit are what this build needs. [TESTING.md](TESTING.md) says what to
 
 | Path | What |
 | --- | --- |
-| `whistle.pack` | The pack, version 4 |
+| `whistle.pack` | The pack, version 5 |
 | `source/` | Its source and recipe; [source/BUILDING.md](source/BUILDING.md) says how to build it |
 | `docs/whistle.md` | The full guide |
 | `TESTING.md` | What to try and what to report |
 | `.github/ISSUE_TEMPLATE/test-report.md` | The test report form |
-| `changes.json` | What version 4 brings |
+| `changes.json` | What version 5 brings |
 | `pictures/` | The build's renders of the page |
 | `LICENSE` | MIT |
 
