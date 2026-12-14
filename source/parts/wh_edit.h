@@ -1,3 +1,4 @@
+// The editor part.
 // whistle 3: the editor, the take's copy and the file's form (the listening mode is kept in the file, WHS4, and the
 // take's copy may set the root found; whistle 5: the modes are any and whistle only).
 // Portable and freestanding: no library, no / and no %, no float, no 64-bit, no static object, no recursion.

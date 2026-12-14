@@ -1,4 +1,18 @@
 {"changes": [
+  {"version": 7, "date": "2026-12-14", "items": [
+    "Test build, not yet run on a unit. With tidy, two fast notes (a sixteenth pair) can become one: set T4 to raw for such tunes.",
+    "The first note right after the count-in is heard whole at every tempo.",
+    "A take whistled with the dots is put on the unit's own grid with no stretch; the page shows the unit's tempo.",
+    "With tidy, a pause longer than half a beat stays a rest (was a beat), and a short blip on a note's count joins that note.",
+    "The tuning follows your voice more closely, and a note still sounding when T1 ends the take keeps its sung pitch.",
+    "Fewer notes lost in legato steps. A new log line a take: whistle: take: first note at <q> q from T1, unit at <bpm>."
+  ]},
+  {"version": 6, "items": [
+    "A 4-beat count-in after T1; the room and any steady drone are learned during it.",
+    "A take starts only on a rising note; a learned drone is ignored for the whole take.",
+    "Tongued repeats on one pitch become separate notes.",
+    "The first notes of a take are no longer lost while the room is learned."
+  ]},
   {"version": 5, "date": "2026-12-12", "items": [
     "Removed the 'voice' listening mode; shift + T4 now toggles any and whistle. Pieces saved in voice load as any."
   ]},

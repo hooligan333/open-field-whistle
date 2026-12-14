@@ -1,6 +1,6 @@
 ---
 name: Test report
-about: How whistle 5 went on your OP-1 Field
+about: How whistle 7 went on your OP-1 Field
 title: "Test report: "
 ---
 
@@ -11,7 +11,7 @@ title: "Test report: "
 - Input gain, and the room (quiet, or with a hum):
 
 **What you tried**
-<!-- The letters of TESTING.md (A to L), each ok, odd, failed or not done. -->
+<!-- The letters of TESTING.md (A to S), each ok, odd, failed or not done. -->
 
 **What happened**
 <!-- For each take: what you did (tune, whistled / hummed / sung, mode, scale by hand or auto, tempo, tidy or raw)

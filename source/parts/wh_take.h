@@ -18,8 +18,10 @@ enum {
     WH_PERIOD_120 = 60211200,    // at 120: the stand-in for a period of 0 or outside 20..400
     WH_PERIOD_20 = 361267200,    // at 20
     WH_BLOCK_ACC = 64 << 14,     // one block of 64 samples, in u_len's scale (samples times 2^14)
+    WH_CIN_BEATS = 4,            // whistle 6: the count-in's beats after an arming ...
+    WH_CIN_BEAT_MIN = 270950400, // ... each the unit's beat (32 q) or 375 ms (160 bpm), the longer: 1.5 s at the least
     WH_STEPS_A_CALL = 4,         // the most q counted in one call
-    WH_CAP_RESET = 1378,         // the mute at a reset: two seconds of blocks at most
+    WH_CAP_RESET = 1378,         // the mute at a reset: two seconds of blocks at most (and the count-in's end)
     WH_CAP_KEY = 3445,           // the mute after a key: five seconds at most
     WH_MUTE_FLOOR = 345,         // half a second: a key's mute never ends sooner; a careful arming's quiet run
     WH_QUIET_NEED = 69,          // a tenth of a second of quiet blocks ends it (after a key's floor); an arming's floor
@@ -51,6 +53,8 @@ struct WhStage {
     unsigned zero_blocks;  // blocks of pure silence in a row, at most WH_ZERO_MOST
     unsigned ft[WH_FRAMES];// the q times of the last 16 frames (the tracker's answers), the newest at fi - 1
     unsigned fi;           // frames recorded since the reset
+    unsigned cin;          // whistle 6: the count-in's beats done since the reset (WH_CIN_BEATS: it is over)
+    unsigned cin_acc;      // the time into the count-in's beat, in samples times 2^14
 };
 
 // First in every call, listening or not. In: `left`, the 64 words of the unit's own sum (read only when no key
@@ -84,6 +88,7 @@ static inline void wh_stage_reset(WhStage *s) {
     s->count = 0; s->acc = 0; s->zero_blocks = 0;
     for (int i = 0; i < WH_FRAMES; i++) s->ft[i] = 0;
     s->fi = 0;
+    s->cin = 0; s->cin_acc = 0;
     s->muted = 1;
     s->since_up = 0; s->cap = WH_CAP_RESET; s->floor = WH_QUIET_NEED;
     s->need = s->quiet_run >= (unsigned)WH_QUIET_ARMING ? (unsigned)WH_QUIET_NEED : (unsigned)WH_MUTE_FLOOR;
@@ -126,6 +131,22 @@ static inline unsigned wh_stage_time(WhStage *s, unsigned period) {
     return (count + (acc >= (u >> 1) ? 1u : 0u)) & 0xffffu;
 }
 
+// Whistle 6, the count-in, after wh_stage_time in the same call: a block more of it, its beat the
+// unit's (32 q at this call's tempo) or WH_CIN_BEAT_MIN, the longer. Gives the listener's phase (wh_listen_frame):
+// 0 in its first beats, 1 in its last 2 beats, 2 after it. Whistle 7: when it reaches its four
+// beats the arming's mute (cap WH_CAP_RESET) ends, if it still holds; a key's mute (cap WH_CAP_KEY) is left as it is.
+static inline unsigned wh_stage_cin(WhStage *s) {
+    if (s->cin >= (unsigned)WH_CIN_BEATS) return 2;
+    unsigned beat = s->u_seen << 5;   // u_seen < 2^27 (20 bpm): no overflow
+    if (beat < (unsigned)WH_CIN_BEAT_MIN) beat = WH_CIN_BEAT_MIN;
+    s->cin_acc += WH_BLOCK_ACC;
+    if (s->cin_acc >= beat) {
+        s->cin_acc -= beat; s->cin += 1;
+        if (s->cin >= (unsigned)WH_CIN_BEATS && s->cap == (unsigned)WH_CAP_RESET) s->muted = 0;
+    }
+    return s->cin >= (unsigned)WH_CIN_BEATS ? 2u : s->cin >= (unsigned)WH_CIN_BEATS - 2u ? 1u : 0u;
+}
+
 // The length of a q in samples times 2^14 at the last call (0 before the first): the take's wh_take_tempo wants it
 // (the tidying's real times). One aligned word: the frame's thread may read it while the stage runs.
 static inline unsigned wh_stage_q14(const WhStage *s) { return s->u_seen; }
@@ -145,8 +166,9 @@ static inline unsigned wh_stage_stamp(const WhStage *s, unsigned lag) {
 // Step 4, the mute, after wh_stage_sum in the same call (its arguments are kept for the pack's call; the sum has
 // read them). A key down or moved (key_now): muted, since_up 0, cap five seconds, floor half a second, need 69 (also
 // inside an arming's mute: it becomes a key's). Else while muted: since_up + 1; the mute ends when since_up reaches
-// the cap, or reaches the floor with quiet_run at need or more. (A key's mute: quiet_run, 0 at the key, is the old
-// count of quiet blocks since it; a quiet arming's: min(quiet_run, since_up) is.) Out: muted, 0 or 1.
+// the cap, or reaches the floor with quiet_run at need or more; an arming's ends at the count-in's end at the latest
+// (wh_stage_cin). (A key's mute: quiet_run, 0 at the key, is the old count of quiet blocks since it; a quiet
+// arming's: min(quiet_run, since_up) is.) Out: muted, 0 or 1.
 static inline unsigned wh_stage_mute(WhStage *s, const int *left, unsigned keys_down, unsigned key_events) {
     (void)left; (void)keys_down; (void)key_events;
     if (s->key_now) {
@@ -159,6 +181,9 @@ static inline unsigned wh_stage_mute(WhStage *s, const int *left, unsigned keys_
     if (since >= s->cap || (since >= s->floor && s->quiet_run >= s->need)) s->muted = 0;
     return s->muted;
 }
+// Whistle 7: 1 when the mute was set last by a key (cap WH_CAP_KEY), 0 by the reset. While it
+// holds, a key's mute silences frames in the count-in too; the arming's only after it (the pack's step 7).
+static inline unsigned wh_stage_key_mute(const WhStage *s) { return s->cap == (unsigned)WH_CAP_KEY ? 1u : 0u; }
 
 // Step 5, the silence count. In: the 128 words of the input (left and right in turn). All zero: zero_blocks + 1,
 // stopping at 100,000; anything else: 0. Out: zero_blocks (the pack copies it to its shared word).
@@ -176,6 +201,7 @@ static inline unsigned wh_stage_silence(WhStage *s, const int *in128) {
 // cents (100 * MIDI, A4 = 6900), or 0 when the finder drops the note (end_note 0); time_q as wh_stage_stamp gave it.
 // Each field is kept to its bits, so none spills into the next.
 enum { WH_KIND_ON = 1, WH_KIND_OFF = 2 };
+enum { WH_EV_REATTACK = 0x2000 };   // whistle 6: in an on's value, the note began at a re-attack
 static inline unsigned wh_event_word(unsigned kind, unsigned value, unsigned time_q) {
     return kind << 30 | (value & 0x3fffu) << 16 | (time_q & 0xffffu);
 }
@@ -194,15 +220,18 @@ struct WhTake {
     unsigned st[WH_NOTES_MOST];  // the notes kept, as heard: start in q since t0 (in order, under 4096)
     unsigned ln[WH_NOTES_MOST];  //   length in q (1..4096 - start)
     unsigned ct[WH_NOTES_MOST];  //   the sung pitch, absolute cents (WH_TAKE_CENTS_LO..WH_TAKE_CENTS_HI)
+    unsigned char ra[WH_NOTES_MOST];  // whistle 6: 1 when the note began at a re-attack (the on's WH_EV_REATTACK)
     unsigned tk_n;               // 0..64
     unsigned state;              // WH_TAKE_OFF, WH_TAKE_ARMED (listening, no note kept or open), WH_TAKE_RUNNING
     unsigned t0;                 // running: the time of the first note (16 bits)
     unsigned open;               // 1 while a note is open
     unsigned o_start, o_time, o_note;    // the open note: start (q since t0), time (16 bits), running note (0..127)
+    unsigned o_ra;               // whistle 6: the open note began at a re-attack
     unsigned q14;                // a q in samples times 2^14 (wh_take_tempo; 0: 120 bpm); arming keeps it
     // wh_take_tidy's scratch: the joined notes (js, jl, jc, jp: start, length, cents, name after the tuning and the
     // scale), the tidied ones (ts, tl), and the pulse's work
     unsigned js[WH_NOTES_MOST], jl[WH_NOTES_MOST], jc[WH_NOTES_MOST], jp[WH_NOTES_MOST];
+    unsigned char jr[WH_NOTES_MOST];  // whistle 6: the joined note begins at a re-attack (no join across it)
     unsigned ts[WH_NOTES_MOST], tl[WH_NOTES_MOST], tk[WH_NOTES_MOST], gap[WH_NOTES_MOST], gfx[WH_NOTES_MOST];
     unsigned cand[WH_CANDS];
     unsigned char dist[1300];    // the tuning's distances (cents) to the nearest note, by cents above the root - 50
@@ -227,11 +256,13 @@ static inline unsigned wh_since(unsigned a, unsigned b) {
 static inline unsigned wh_tk_div100(unsigned v) { return (v * 5243u) >> 19; }
 // p mod 12 for p in 0..250 (proved by the tests)
 static inline unsigned wh_tk_mod12(unsigned p) { return p - 12u * ((p * 171u) >> 11); }
+// p mod 3 for p in 0..65,535 (whistle 7; proved by the tests)
+static inline unsigned wh_tk_mod3(unsigned p) { return p - 3u * ((p * 43691u) >> 17); }
 
 // Arming (T1 while off; reset_ask, ev_r, listen and drop_ask are the pack's): no note kept or open, armed.
 static inline void wh_take_arm(WhTake *t) {
-    for (int i = 0; i < WH_NOTES_MOST; i++) { t->st[i] = 0; t->ln[i] = 0; t->ct[i] = 0; }
-    t->tk_n = 0; t->open = 0; t->t0 = 0; t->o_start = 0; t->o_time = 0; t->o_note = 0;
+    for (int i = 0; i < WH_NOTES_MOST; i++) { t->st[i] = 0; t->ln[i] = 0; t->ct[i] = 0; t->ra[i] = 0; }
+    t->tk_n = 0; t->open = 0; t->t0 = 0; t->o_start = 0; t->o_time = 0; t->o_note = 0; t->o_ra = 0;
     t->state = WH_TAKE_ARMED;
 }
 
@@ -267,7 +298,7 @@ static inline unsigned wh_take_close_at(WhTake *t, unsigned time, unsigned cents
     if (cents < (unsigned)WH_TAKE_CENTS_LO) cents = WH_TAKE_CENTS_LO;
     if (cents > (unsigned)WH_TAKE_CENTS_HI) cents = WH_TAKE_CENTS_HI;
     unsigned i = t->tk_n;
-    t->st[i] = t->o_start; t->ln[i] = wh_take_len_at(t, time); t->ct[i] = cents;
+    t->st[i] = t->o_start; t->ln[i] = wh_take_len_at(t, time); t->ct[i] = cents; t->ra[i] = (unsigned char)t->o_ra;
     t->tk_n = i + 1;
     return WH_TK_CLOSED;
 }
@@ -275,6 +306,7 @@ static inline unsigned wh_take_close_at(WhTake *t, unsigned time, unsigned cents
 // The cents a note gets when its off never came (an on, or the close at the end): its running note's, 100 * note;
 // a running note of 0 gives the lowest cents (so the note is kept, never dropped).
 static inline unsigned wh_take_run_cents(const WhTake *t) { return t->o_note != 0 ? 100u * t->o_note : (unsigned)WH_TAKE_CENTS_LO; }
+
 
 // One ring word taken. Off take: nothing. An off: with no note open nothing; else the note closed at
 // the word's time with the word's value as its cents (0: dropped, see WH_TK_DROPPED, WH_TK_UNBEGAN). An on: a note
@@ -292,6 +324,7 @@ static inline unsigned wh_take_word(WhTake *t, unsigned word) {
     unsigned start = wh_since(time, t->t0);
     if (start >= (unsigned)WH_Q_MOST || t->tk_n >= (unsigned)WH_NOTES_MOST ||
         (t->tk_n != 0 && start < t->st[t->tk_n - 1])) return r | WH_TK_NOT_OPENED;
+    t->o_ra = (value & (unsigned)WH_EV_REATTACK) ? 1u : 0u; value &= ~(unsigned)WH_EV_REATTACK;
     t->open = 1; t->o_start = start; t->o_time = time; t->o_note = value < 128u ? value : 127u;
     return r | WH_TK_OPENED;
 }
@@ -398,16 +431,24 @@ static const unsigned char WH_KEY_V[250] = {
     136, 135, 134, 133, 132, 131, 130, 129 };
 
 enum {
-    WH_TUNE_PULL = 1,         // the tuning's pull to 0: half a cent a note for each cent of offset (in halves: 1)
+    WH_TUNE_PULL = 1,         // the tuning's pull to 0: an eighth of a cent a note for each cent of offset (in eighths:
+    WH_TUNE_DIST = 8,         // 1), against 8 times the distances (whistle 7: a quarter of whistle
+                              // 6's pull, so a singer 30 to 50 cents off with a real spread is followed)
     WH_FIT_NOTES = 3,         // the pulse is sought with three notes or more
     WH_SLACK4096 = 41,        // a half pulse within 0.01 of the least mean error (in 4096ths, a gap) is as good
-    WH_ERR4096 = 614,         // 0.15: the most mean error of a steady take, in 4096ths a gap (8 gaps or more)
-    WH_ERR_FULL = 8,          // with 3 to 7 gaps (4 to 8 notes) the most error is
-    WH_ERR4096_SHORT = 532,   // 0.13; three notes: wh_tidy_three
+    WH_ERR4096 = 410,         // 0.10: the most mean error of a steady take, in 4096ths a gap, at every length (whistle
+                              // 7; three notes: wh_tidy_three)
+    WH_CARRY = 2,             // whistle 7: the quarters of a gap's remainder carried into the next gap (wh_tidy_counts)
+    WH_EXTRAS = 3,            // whistle 7: more extras (notes on the count before) than this: the half pulse is too coarse
+    WH_ODD4096 = 1638,        // whistle 7: a gap over 0.4 h from its nearest whole count is odd; two odd gaps, or one
+    WH_NEAR4096 = 1229,       // beside a gap over 0.3 h, mark a subdivision (wh_tidy_odd)
+    WH_UNIT_LIM4096 = 614,    // whistle 7: the unit's own half pulse is taken with a mean error of 0.15 a gap or less
+    WH_UNIT_FX0 = 1024,       // and an error in time of at most 1.5 times the search's and 4 q (fx; wh_tidy_unit)
     WH_EVEN_IN = 5,           // three notes: gaps equal within 20% (shorter >= 0.8 longer: longer * 4 <= shorter * 5),
     WH_TWICE_LO = 17,         // or the longer 1.7 to 2.3 times the shorter (in tenths)
     WH_TWICE_HI = 23,
-    WH_RUNON_Q = 32,          // step 3: a pause of a beat (8 units) or less is run over
+    WH_RUNON_Q = 16,          // step 3: a pause of half a beat (4 units) or less is run over, a longer one stays a
+                              // rest (whistle 7: a beat before)
     WH_T4_FX = 2896,          // the pulse 2h under 4*sqrt(2) units: a 1/8 note (h under this, fx)
     WH_T8_FX = 5793,          // under 8*sqrt(2) units: a 1/4 note; else a 1/2 note
     WH_GRID_IN = 200,         // but h within 1/200 of a whole number c of 2 units (the unit's 1/16 note) and the
@@ -421,6 +462,9 @@ enum {
     WH_TRIES = 4,             // the most refined
     WH_WINDOW = 104           // the most candidates in m/6 .. 1.3 m (log 7.8 over log 1.02, and one; tests check)
 };
+// The key's cost in 32 bits (wh_tidy_key): 100 cents and 50 cents of offset at most on 2^18 q of notes.
+static_assert((unsigned)WH_TUNE_DIST * 100u * 262144u + 50u * 262144u * (unsigned)WH_TUNE_PULL < 0x10000000u,
+              "the key's cost under 2^28");
 
 // floor(n * 2^fb / d) for d in 1..2^31 - 1 and a quotient under 2^32: a shift-and-subtract of 32 + fb rounds.
 WH_NOINLINE static unsigned wh_tk_div(unsigned n, unsigned d, unsigned fb) {
@@ -452,14 +496,15 @@ WH_NOINLINE static unsigned wh_tk_div2(unsigned nh, unsigned nl, unsigned dh, un
     return q;
 }
 
-// Step 1, one offset: twice the sum of the notes' distances (cents) to their nearest semitone, or with a scale
-// to its nearest note, plus the pull to 0 (n * |o| * WH_TUNE_PULL). x: each note's cents above the root, mod 1200;
-// dist: the distance by x + 50 (0..1299).
+// Step 1, one offset: 8 times the sum of the notes' distances (cents) to their nearest semitone, or with a scale
+// to its nearest note, plus the pull to 0 (WH_TUNE_DIST * sum + n * |o| * WH_TUNE_PULL; whistle 7).
+// x: each note's cents above the root, mod 1200; dist: the distance by x + 50 (0..1299). In 32 bits: a distance is
+// a byte, so with 64 notes the cost is at most 8 * 64 * 255 + 64 * 50 = 133,760.
 WH_NOINLINE static unsigned wh_tidy_cost(const unsigned *x, unsigned n, int o, const unsigned char *dist) {
     const unsigned char *d = dist + 50 - o;
     unsigned sum = 0;
     for (unsigned i = 0; i < n; i++) sum += d[x[i]];
-    return 2u * sum + n * (unsigned)(o < 0 ? -o : o) * WH_TUNE_PULL;
+    return (unsigned)WH_TUNE_DIST * sum + n * (unsigned)(o < 0 ? -o : o) * WH_TUNE_PULL;
 }
 // The scale's steps (dn, up: semitones to its nearest note below and above each pitch class above the root, 0 for
 // one in it; all 0 with none; from WH_STEPS): what step 1b's pull (wh_tidy_pull) reads.
@@ -510,13 +555,17 @@ WH_NOINLINE static int wh_tidy_tune(WhTake *t, unsigned n, unsigned scale, unsig
 // The key found: with `auto`, step 1 searches the root with the offset. Of the roots r0..r1 (0..11; one root
 // when the take has one or two notes: the root stays) and the offsets of WH_OFFS, the pair with the least
 // length-weighted sum of the notes' distances (cents) to the nearest note of the root's major scale, plus the pull
-// to 0 as for the other scales but by length (half a cent for each cent of offset and each q of the notes' length):
-// 2 sum(l d) + L |o|. A tie: the offset nearer 0, then the root whose major or relative minor tonic (root + 9) is
-// the last note's pitch class (named under that offset), then the first note's, then the lower root, then the flat
-// offset. A note sung r cents (-50..49) from its semitone k is |r| from a major scale holding k, else 100 - |r| (each
-// semitone outside a major scale has its notes on both sides): for one offset, A = sum(l |r|) over the notes and
-// kp[k] = sum(l (100 - 2 |r|)) over those on pitch class k - 1 (kp[0] and kp[13] wrap) give root R's sum as
-// A + kp[1 + R + 1, 3, 6, 8, 10] (kp[13..24] repeat kp[1..12]). Scratch: gap[] each note's semitone (pitch class,
+// to 0 as for the other scales but by length (an eighth of a cent for each cent of offset and each q of the notes'
+// length): 8 sum(l d) + L |o| (WH_TUNE_DIST, WH_TUNE_PULL; whistle 7). A tie: the offset nearer
+// 0, then the root whose major or relative minor tonic (root + 9) is the last note's pitch class (named under that
+// offset), then the first note's, then the lower root, then the flat offset. A note sung r cents (-50..49) from its
+// semitone k is |r| from a major scale holding k, else 100 - |r| (each semitone outside a major scale has its notes
+// on both sides): for one offset, A = sum(l |r|) over the notes and kp[k] = sum(l (100 - 2 |r|)) over those on pitch
+// class k - 1 (kp[0] and kp[13] wrap) give root R's sum as A + kp[1 + R + 1, 3, 6, 8, 10] (kp[13..24] repeat
+// kp[1..12]). In 32 bits: a note's length is 4096 - its start at most (step 0's joins keep that), so L <= 64 * 4096
+// = 2^18 even when notes overlap; a note adds l |r| or l (100 - |r|) to root R's sum, so the sum is at most 100 L =
+// 26,214,400 (kp's words too; the key sum * 4 + 3 under 2^27), and the cost at most 8 * 100 L + 50 L = 222,822,400,
+// under 2^28 (the tests check the search against 64-bit sums). Scratch: gap[] each note's semitone (pitch class,
 // << 8) and r + 150; gfx[] its length times 100. Out: the offset; *root the root (its value in is not read).
 // One offset's pass over the notes (out of line, so that its few values stay in registers): kp[0..13] as above
 // (cleared here), and A. tab is WH_KEY_V less the offset, so that tab[r + 150] is v.
@@ -569,7 +618,7 @@ WH_NOINLINE static int wh_tidy_key(WhTake *t, unsigned n, unsigned r0, unsigned 
         unsigned ml = (xl | xl >> 12 | xl >> 24) & 0xfffu, mf = (xf | xf >> 12 | xf >> 24) & 0xfffu;
         // this offset's best root: the least sum, then the higher rank, then the lower root (key: sum * 4 + 3 - rank)
         unsigned rb, kb = wh_tidy_key2(t->kp, r0, r1, ml, mf, &rb);
-        unsigned c = 2u * (A + (kb >> 2)) + L * ao * (unsigned)WH_TUNE_PULL, rank = 3u - (kb & 3u);
+        unsigned c = (unsigned)WH_TUNE_DIST * (A + (kb >> 2)) + L * ao * (unsigned)WH_TUNE_PULL, rank = 3u - (kb & 3u);
         if (c < best || (c == best && ao == bao && (rank > brank || (rank == brank && rb < br)))) {
             best = c; bao = ao; brank = rank; br = rb; bo = o;
         }
@@ -577,23 +626,26 @@ WH_NOINLINE static int wh_tidy_key(WhTake *t, unsigned n, unsigned r0, unsigned 
     *root = br;
     return bo;
 }
-// d / h rounded (h in fx, rh = about 2^24 / h), at least 1; *err: |d * 256 - m * h|.
-static inline unsigned wh_tidy_round(unsigned d, unsigned h, unsigned rh, unsigned *err) {
-    unsigned m = (d * rh + 0x8000u) >> 16;
-    int e = (int)(d << 8) - (int)(m * h);
-    if (2 * e > (int)h) { m += 1; e -= (int)h; } else if (2 * e < -(int)h) { m -= 1; e += (int)h; }
-    if (m == 0) { m = 1; e -= (int)h; }
-    *err = (unsigned)(e < 0 ? -e : e);
+// d / h rounded to the nearest, a half going up, 0 allowed (whistle 7); *e: d - m h, signed,
+// from -h / 2 to under h / 2. d in fx (q times 256) from -h / 4 to 4,095 q + h / 2; h 1,024..16,383 fx; rh 2^24 / h,
+// floored or rounded (within 1 of it). No loop: one step up or down is enough. The guess from the reciprocal, m0 =
+// round((d >> 8) rh / 2^16), is within -0.82 .. +0.57 of d / h: d >> 8 drops under 256 / h <= 0.25 of a count, and
+// rh's error of 1 in 2^24 / h moves it by at most (d >> 8) / 2^16 <= 4,127 / 65,536 = 0.063; so d - m0 h is within
+// -0.57 h .. 0.82 h and one step brings it into -h / 2 .. h / 2 (the tests check it against an exact division).
+static inline unsigned wh_tidy_round(int d, unsigned h, unsigned rh, int *e) {
+    unsigned m = d > 0 ? (((unsigned)d >> 8) * rh + 0x8000u) >> 16 : 0u;
+    int r = d - (int)(m * h);
+    if (2 * r >= (int)h) { m += 1; r -= (int)h; } else if (m > 0 && 2 * r < -(int)h) { m -= 1; r += (int)h; }
+    *e = r;
     return m;
 }
-// Step 2, one half pulse: the gaps' errors against their nearest whole number of h (at least one), each a share
-// of h, summed in 4096ths. gfx: the gaps times 256. The count is rounded by the reciprocal alone: off by one only
-// where the error is within a hair of h / 2 either way, which leaves the sum as it was.
+// Step 2, one half pulse: the gaps' errors against their nearest whole number of h (0 allowed: whistle 7), each
+// a share of h, summed in 4096ths. gfx: the gaps times 256. The count is rounded by the reciprocal alone: off by one
+// only where the error is within a hair of h / 2 either way, which leaves the sum as it was.
 WH_NOINLINE static unsigned wh_tidy_cand(const unsigned *gap, const unsigned *gfx, unsigned g, unsigned h, unsigned rh) {
     unsigned sum = 0;
     for (unsigned i = 0; i < g; i++) {
         unsigned m = (gap[i] * rh + 0x8000u) >> 16;
-        m += m == 0u ? 1u : 0u;
         int e = (int)gfx[i] - (int)(m * h);
         sum += (unsigned)(e < 0 ? -e : e);
     }
@@ -620,16 +672,72 @@ WH_NOINLINE static unsigned wh_tidy_scan(WhTake *t, unsigned g, unsigned j0, uns
     }
     return emin;
 }
-// The counts of half pulses k[] for h (k[0] = 0, each gap its rounded count); out: the error as wh_tidy_cand.
+// The counts of half pulses k[] for h (fx, rh as wh_tidy_round has them; k[0] = 0); out: the error as wh_tidy_cand.
+// Whistle 7: each gap is rounded with WH_CARRY quarters of the remainder before it added, so one
+// doubtful gap no longer moves every later note; a gap may count 0: its note is an extra on the count before (a
+// fitted take makes the two one note), and its whole remainder is carried, so the next gap counts on from the note
+// before. More than WH_EXTRAS extras: the half pulse is too coarse, each extra adds h to the error. The carry stays
+// in -h / 4 .. h / 2 (half a counted gap's remainder, or an extra's d: at most h / 2, at least the carry before), so
+// d keeps to wh_tidy_round's range; every remainder is within h / 2, so (sum >> 2) <= (63 h / 2 + 63 h) / 4 and
+// (sum >> 2) * rh < 23.7 * 2^24 + 2^19: no wrap.
 WH_NOINLINE static unsigned wh_tidy_counts(const unsigned *gap, unsigned g, unsigned h, unsigned rh, unsigned *k) {
-    unsigned sum = 0, err, c = 0;
+    unsigned sum = 0, c = 0, nx = 0;
+    int carry = 0, e;
     k[0] = 0;
-    for (unsigned i = 0; i < g; i++) { c += wh_tidy_round(gap[i], h, rh, &err); k[i + 1] = c; sum += err; }
+    for (unsigned i = 0; i < g; i++) {
+        unsigned m = wh_tidy_round((int)(gap[i] << 8) + carry, h, rh, &e);
+        c += m; k[i + 1] = c; sum += (unsigned)(e < 0 ? -e : e);
+        if (m == 0) { carry = e; nx++; }
+        else carry = e < 0 ? -(int)(((unsigned)-e * (unsigned)WH_CARRY) >> 2) : (int)(((unsigned)e * (unsigned)WH_CARRY) >> 2);
+    }
+    if (nx > (unsigned)WH_EXTRAS) sum += nx * h;
     return ((sum >> 2) * rh) >> 10;
+}
+// Whistle 7: a subdivision's mark for h (fx, rh as wh_tidy_round has them). A gap over
+// WH_ODD4096 of h from its nearest whole count (0 allowed) is odd, one over WH_NEAR4096 near; out: 1 for each odd gap
+// and 2 for each two neighbours that are odd and odd, or odd and near (a sixteenth pair heard 9 + 6 q at h 16 q). 2
+// or more (two odd gaps, or one beside a near one): h is twice the half pulse sung.
+WH_NOINLINE static unsigned wh_tidy_odd(const unsigned *gap, unsigned g, unsigned h, unsigned rh) {
+    unsigned nb = 0, prev = 0;
+    int e;
+    for (unsigned i = 0; i < g; i++) {
+        wh_tidy_round((int)(gap[i] << 8), h, rh, &e);
+        unsigned a = (unsigned)(e < 0 ? -e : e) << 12;                      // under 2^25: |e| <= h / 2
+        unsigned lv = a > h * (unsigned)WH_ODD4096 ? 2u : a > h * (unsigned)WH_NEAR4096 ? 1u : 0u;
+        nb += (lv == 2u ? 1u : 0u) + (lv != 0 && prev != 0 && lv + prev >= 3u ? 2u : 0u);
+        prev = lv;
+    }
+    return nb;
+}
+// Whistle 7: after the search, the unit's own half pulses hu = 32, 16 and 8 q (8,192, 4,096,
+// 2,048 fx; rh exactly 2^24 / hu), the largest first: three rounds. One is taken, with no stretch, when its mean
+// error is WH_UNIT_LIM4096 a gap or less, it has under two odd gaps (wh_tidy_odd), its error in time (fx, summed) is
+// at most 1.5 times the search's (e at h) and WH_UNIT_FX0 (any when the search found none, h 0), it is no finer than
+// half the search's h (a slow even take is not counted in 1/16 notes), and its counts are not all multiples of 3 (a
+// take at 2/3 of the unit's tempo, which the search stretches rightly; 0 is a multiple of 3, so a take whose counts
+// are all 0, every note on the first one's count, is not made one word). Its counts in k[] (a count is under 2^10).
+// Out: hu, or 0 with none; *eu its error (as wh_tidy_counts). The errors in time: e h / 4096, under 2^25.
+WH_NOINLINE static unsigned wh_tidy_unit(const unsigned *gap, unsigned g, unsigned h, unsigned e, unsigned *k,
+                                         unsigned *eu) {
+    unsigned ea = ((e >> 4) * (h >> 4)) >> 4;
+    for (unsigned j = 0; j < 3u; j++) {
+        unsigned hu = 8192u >> j, rh = 2048u << j;
+        unsigned x = wh_tidy_counts(gap, g, hu, rh, k);
+        if (x > (unsigned)WH_UNIT_LIM4096 * g || wh_tidy_odd(gap, g, hu, rh) >= 2u) continue;
+        unsigned xa = ((x >> 4) * (hu >> 4)) >> 4;
+        if (h != 0 && (xa > ea + (ea >> 1) + (unsigned)WH_UNIT_FX0 || 2u * hu < h)) continue;
+        unsigned all3 = 1;
+        for (unsigned i = 0; i < g; i++) all3 = wh_tk_mod3(k[i + 1] - k[i]) == 0 ? all3 : 0u;
+        if (all3) continue;
+        *eu = x;
+        return hu;
+    }
+    return 0;
 }
 // Least squares of the starts s[] on the counts k[] (with an intercept): the half pulse in fx; 0 when it cannot be
 // (no spread, a falling line, or a quotient out of 1024..16383). s under 4096, n up to 64; k up to about 1,090 (the
-// refined h may be as low as 1024 fx, 4 q: 4096 / 4 and a rounding of each of 63 gaps; three notes: 384), so
+// refined h may be as low as 1024 fx, 4 q: 4096 / 4 and half a count of each of 63 gaps' remainders, carried or
+// not; three notes: 384), so
 // skk <= 64 * 1090^2 (76 M) and sks <= 64 * 1090 * 4095 (286 M): every sum under 2^32.
 WH_NOINLINE static unsigned wh_tidy_ls(const unsigned *k, const unsigned *s, unsigned n) {
     unsigned sk = 0, ss = 0, skk = 0, sks = 0;
@@ -665,16 +773,17 @@ static inline unsigned wh_tk_absd(unsigned a, unsigned b) { return a > b ? a - b
 WH_NOINLINE static unsigned wh_tidy_ornaments(WhTake *t, unsigned n, unsigned touch, unsigned shrt) {
     unsigned w = 0;
     for (unsigned i = 0; i < n; i++) {
-        unsigned s = t->js[i], l = t->jl[i], c = t->jc[i];
+        unsigned s = t->js[i], l = t->jl[i], c = t->jc[i], r = t->jr[i];
         if (l <= shrt) {
-            if (i + 1 < n) {
+            if (i + 1 < n && !t->jr[i + 1]) {                               // whistle 6: not across a re-attack
                 unsigned s2 = t->js[i + 1], l2 = t->jl[i + 1];
                 if ((int)s2 - (int)(s + l) <= (int)touch && l2 >= 2u * l && wh_tk_absd(c, t->jc[i + 1]) <= (unsigned)WH_ORN_CENTS) {
                     t->js[i + 1] = s; t->jl[i + 1] = s2 + l2 - s;           // a scoop
+                    t->jr[i + 1] = (unsigned char)r;
                     continue;
                 }
             }
-            if (w != 0) {
+            if (w != 0 && !r) {
                 unsigned ps = t->js[w - 1], pl = t->jl[w - 1];
                 if ((int)s - (int)(ps + pl) <= (int)touch && pl >= 2u * l && wh_tk_absd(c, t->jc[w - 1]) <= (unsigned)WH_ORN_CENTS) {
                     if (s + l > ps + pl) t->jl[w - 1] = s + l - ps;          // a tail
@@ -682,7 +791,7 @@ WH_NOINLINE static unsigned wh_tidy_ornaments(WhTake *t, unsigned n, unsigned to
                 }
             }
         }
-        t->js[w] = s; t->jl[w] = l; t->jc[w] = c; w++;
+        t->js[w] = s; t->jl[w] = l; t->jc[w] = c; t->jr[w] = (unsigned char)r; w++;
     }
     return w;
 }
@@ -706,7 +815,7 @@ WH_NOINLINE static unsigned wh_tidy_same(WhTake *t, unsigned n, int o, unsigned 
     unsigned w = 0, s = t->js[0], end = s + t->jl[0], c1 = t->jc[0], sl = t->jl[0], scl = c1 * sl, k = 1, p = t->jp[0];
     for (unsigned i = 1; i < n; i++) {                  // the run s..end (k notes, name p) meets note i
         unsigned si = t->js[i], li = t->jl[i], ci = t->jc[i];
-        if ((int)si - (int)end <= (int)touch && t->jp[i] == p) {
+        if ((int)si - (int)end <= (int)touch && t->jp[i] == p && !t->jr[i]) {   // whistle 6: a re-attack stays apart
             if (si + li > end) end = si + li;
             sl += li; scl += ci * li; k++;
             continue;
@@ -823,7 +932,7 @@ static inline unsigned wh_take_tidy(WhTake *t, unsigned scale, unsigned root, un
     unsigned shrt = wh_tk_div((unsigned)WH_SHORT_S14 + (q14 >> 1), q14, 0);
     rep->touch_q = touch; rep->short_q = shrt;
     if (n == 0) return 0;
-    for (unsigned i = 0; i < n; i++) { t->js[i] = t->st[i]; t->jl[i] = t->ln[i]; t->jc[i] = t->ct[i]; }
+    for (unsigned i = 0; i < n; i++) { t->js[i] = t->st[i]; t->jl[i] = t->ln[i]; t->jc[i] = t->ct[i]; t->jr[i] = t->ra[i]; }
     unsigned n0 = wh_tidy_ornaments(t, n, touch, shrt);                     // step 0
     rep->joined0 = n - n0;
     int o;                                                                  // step 1
@@ -843,8 +952,8 @@ static inline unsigned wh_take_tidy(WhTake *t, unsigned scale, unsigned root, un
     if (tidy) {
         rep->how = WH_TIDY_FEW;
         if (n >= (unsigned)WH_FIT_NOTES) {                                  // step 2
-            unsigned g = n - 1, h = 0, e = 0;
-            rep->how = WH_TIDY_NO_PULSE;
+            unsigned g = n - 1, h = 0, e = 0, hw = 0, lim = (unsigned)WH_ERR4096 * g;   // hw: the search's half
+            rep->how = WH_TIDY_NO_PULSE;                                    // pulse when the unit's own is taken
             for (unsigned i = 0; i < g; i++) {
                 unsigned d = t->js[i + 1] - t->js[i];
                 t->gap[i] = d; t->gfx[i] = d << 8;
@@ -862,13 +971,24 @@ static inline unsigned wh_take_tidy(WhTake *t, unsigned scale, unsigned root, un
                 }
                 h = wh_tidy_refine(t, g, n, h);                             // two more rounds: counts, least squares
                 h = wh_tidy_refine(t, g, n, h);
-                if (h != 0) e = wh_tidy_counts(t->gap, g, h, wh_tk_div(1u << 24, h, 0), t->tk);
+                if (h != 0) {
+                    unsigned rh = wh_tk_div(1u << 24, h, 0);
+                    e = wh_tidy_counts(t->gap, g, h, rh, t->tk);
+                    if (h >= 2048u && wh_tidy_odd(t->gap, g, h, rh) >= 2u) {   // whistle 7: a subdivision; half the
+                        unsigned h2 = wh_tidy_refine(t, g, n, wh_tidy_refine(t, g, n, h >> 1));   // pulse (two rounds)
+                        unsigned e2 = h2 != 0 ? wh_tidy_counts(t->gap, g, h2, wh_tk_div(1u << 24, h2, 0), t->tk) : 0u;
+                        if (h2 != 0 && e2 <= lim) { h = h2; e = e2; } else h = 0;              // or no pulse
+                    }
+                }
+                // whistle 7: the unit's own half pulse, kept as it is when it fits; gfx[] (the gaps times 256, which
+                // only the scan reads) takes its counts
+                unsigned eu, hu = wh_tidy_unit(t->gap, g, h, e, t->gfx, &eu);
+                if (hu != 0) { hw = h != 0 ? h : hu; h = hu; e = eu; for (unsigned i = 0; i < n; i++) t->tk[i] = t->gfx[i]; }
             }
             if (h != 0) {
-                rep->pulse_fx = 2u * h;
+                rep->pulse_fx = 2u * (hw != 0 ? hw : h);                    // the whistler's pulse
                 rep->err1000 = wh_tk_div(e * 125u, 512u * g, 0);           // e / (4096 g) * 1000
-                unsigned lim = g < (unsigned)WH_ERR_FULL ? (unsigned)WH_ERR4096_SHORT : (unsigned)WH_ERR4096;
-                if (n == 3u || e <= lim * g) {
+                if (n == 3u || hw != 0 || e <= lim) {
                     unsigned c = wh_tidy_grid(h, e, g), k1 = c ? 0u : wh_tidy_even(t->tk, g);
                     if (k1 != 0) {                                          // even: its gap halved to the table, on the grid?
                         unsigned hh = h * k1, sh = 0;
@@ -885,6 +1005,15 @@ static inline unsigned wh_take_tidy(WhTake *t, unsigned scale, unsigned root, un
                         fitted = 1;
                         rep->how = WH_TIDY_FITTED; rep->t_units = half_q >> 1;
                         rep->ratio100 = wh_tk_div(half_q * 25600u + (h >> 1), h, 0);
+                        unsigned w = 0;                                     // whistle 7: notes on one count are one
+                        for (unsigned i = 0; i < n; i++) {                  // note, with the longer's cents and length
+                            if (w != 0 && t->tk[i] == t->tk[w - 1]) {       // (tk, jl, jc; js, jp, jr are not read
+                                if (t->jl[i] > t->jl[w - 1]) { t->jl[w - 1] = t->jl[i]; t->jc[w - 1] = t->jc[i]; }
+                                continue;                                   // after this)
+                            }
+                            t->tk[w] = t->tk[i]; t->jl[w] = t->jl[i]; t->jc[w] = t->jc[i]; w++;
+                        }
+                        n = w;
                         for (unsigned i = 0; i < n; i++) {
                             t->ts[i] = t->tk[i] * half_q;
                             t->tl[i] = (t->jl[i] * ratio16 + 0x8000u) >> 16;
@@ -894,7 +1023,7 @@ static inline unsigned wh_take_tidy(WhTake *t, unsigned scale, unsigned root, un
                 }
             }
         }
-        for (unsigned i = 0; i + 1 < n; i++) {                              // step 3: lengths run on
+        for (unsigned i = 0; i + 1 < n; i++) {                              // step 3: lengths run on (WH_RUNON_Q)
             unsigned end = t->ts[i] + t->tl[i], next = t->ts[i + 1];
             if (end + (unsigned)WH_RUNON_Q >= next) t->tl[i] = next > t->ts[i] ? next - t->ts[i] : 1u;
         }

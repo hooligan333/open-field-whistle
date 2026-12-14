@@ -35,7 +35,7 @@ enum {   // the canvas and the roll (inclusive pixels)
 // The hint: during a take the first that applies (the frame decides); after a take, for three seconds (the pack
 // times them), one of the four notices: it ended by itself, or what the tidying did.
 enum WhHint { WH_HINT_NONE, WH_HINT_STAGE_OFF, WH_HINT_NO_INPUT, WH_HINT_WAIT, WH_HINT_ARMED, WH_HINT_ENDED_64,
-              WH_HINT_ENDED_32, WH_HINT_TIDIED, WH_HINT_NO_PULSE, WH_HINT_COUNT };
+              WH_HINT_ENDED_32, WH_HINT_TIDIED, WH_HINT_NO_PULSE, WH_HINT_CIN, WH_HINT_COUNT };   // CIN: whistle 6
 
 // Everything the page shows, filled by the pack each frame.
 struct WhView {
@@ -59,6 +59,7 @@ struct WhView {
     unsigned bpm;           // with WH_HINT_TIDIED: the tempo the take was whistled at, 20..400
     unsigned mode;          // the listening mode: 0 any, 1 whistle (the tracker's WH_MODE_*); else any
     unsigned beat;          // armed and listening: the dots run on t_q, q since listening began
+    unsigned cin;           // whistle 6: with WH_HINT_CIN, the count-in's beat shown, 4 down to 1
 };
 
 // The base's three paint calls less the canvas (build_r6e_card.h op1f_paint_box, _line, _text); the pack binds them.
@@ -76,7 +77,7 @@ static const char WH_SCALE_NAME[WH_SCALES][9] = { "no scale", "major", "minor", 
 static const char WH_MODE_NAME[2][8] = { "any", "whistle" };   // the listening modes' words
 static const char WH_HINT_TEXT[WH_HINT_COUNT][31] = { "", "stage off: see log", "no input: choose mic", "wait",
     "whistle a note to start", "64 notes: the take ended", "32 bars: the take ended", "tidied: you whistled at ",
-    "no steady pulse: kept as heard" };
+    "no steady pulse: kept as heard", "count-in " };
 
 // ---- text: numbers by taking 1000s, 100s and 10s away; each writer answers the end of what it wrote
 static inline char* wh_put_s(char* b, const char* s) { while (*s) *b++ = *s++; return b; }
@@ -138,7 +139,7 @@ static inline void wh_txt_chosen(char* b, unsigned sel, unsigned n, unsigned p) 
     b = wh_put_name(b, p); *b = 0;
 }
 static inline void wh_txt_notice(char* b, unsigned hint, unsigned bpm) {   // at most 30; "" for another hint
-    if (hint < WH_HINT_ENDED_64 || hint >= WH_HINT_COUNT) { *b = 0; return; }
+    if (hint < WH_HINT_ENDED_64 || hint >= WH_HINT_CIN) { *b = 0; return; }
     b = wh_put_s(b, WH_HINT_TEXT[hint]);
     if (hint == WH_HINT_TIDIED) b = wh_put_n(b, bpm < 20u ? 20u : bpm > 400u ? 400u : bpm);
     *b = 0;
@@ -320,6 +321,12 @@ static inline void wh_band_take(const WhPaint* pt, const WhView* v, unsigned run
     unsigned h = v->hint;
     if (h >= WH_HINT_STAGE_OFF && h <= WH_HINT_ARMED)
         pt->text(WH_TUNE_X, 68, WH_HINT_TEXT[h], h <= WH_HINT_NO_INPUT ? (unsigned)WH_C_RED : (unsigned)WH_C_LIGHT, 1);
+    else if (h == WH_HINT_CIN) {   // whistle 6: "count-in 4" .. "count-in 1"
+        char* e = wh_put_s(b, WH_HINT_TEXT[h]);
+        e = wh_put_n(e, v->cin);
+        *e = 0;
+        pt->text(WH_TUNE_X, 68, b, WH_C_LIGHT, 1);
+    }
     unsigned lit = running || v->beat ? (t >> 5) & 3u : 4u;   // t in q: a beat is 32 q; armed: from listening
     for (unsigned d = 0; d < 4u; d++) {   // a dot: 12 x 12, its corners cut by 2
         int x = WH_DOTS_X + (int)(d * 36u);

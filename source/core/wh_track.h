@@ -40,7 +40,7 @@ enum {
     WH_N2 = 175,           // WH_W2 + WH_LMAX + 1: the whole snapshot of bands 0 and 1
     WH_S0 = WH_N2 - WH_N,  // where the newest 110 begin in the snapshot
     WH_W2_MIN = 23,        // the longer window is used when tau0 >= 23 (the short window holds under 3 periods)
-    WH_W2_LAGS = 5,        // 5: tau0-2..tau0+2, the smallest of the middle three becomes tau0; 3: tau0-1..tau0+1
+    WH_W2_LAGS = 5,        // tau0-2..tau0+2, the smallest of the middle three becomes tau0 (wh_pick asserts 5)
     WH_W2_ON = 1,          // 1; set to 0 only by the mutation tests: the longer window off
     WH_RING01 = 256,       // the rings of bands 0 and 1 (powers of two)
     WH_RING2 = 128,        // the ring of band 2
@@ -85,6 +85,30 @@ enum {
 };
 // The range modes (wh_track_mode). The mode survives wh_track_reset; all-zero bytes are WH_MODE_ANY; a value other
 // than WH_MODE_WHISTLE is any (whistle 5: whistle 3 and 4's mode voice, 2, is gone).
+enum {
+    WH_WIN = 4,            // blocks a window (5.8 ms; the round's 16 blocks hold 4, ending at its blocks 3, 7, 11, 15)
+    WH_REA_ON = 1,         // 1: (a) a re-attack is flagged in the frame (WhFrame.rea); 0: the mutation tests
+    WH_DIP5 = 3,           // a dip: a window's level under 3/5 (0.6) of the reference ...
+    WH_DIP5_DARK = 4,      // ... or under 4/5 (0.8) when it is also darker (brightness under 7/8 of the reference's)
+    WH_DIP_MIN = 2,        // windows: a dip this long or longer may end in a re-attack ...
+    WH_DIP_LONG = 24,      // ... and one this long (139 ms) is no dip but a new level: the reference starts again
+    WH_OPEN4 = 6,          // a re-attack opens: its level at least 6/4 (3.5 dB) of the lower of the two windows before it
+                           // (a 3 ms opening may straddle two), and open: at
+                           // least 4/5 of the reference or as bright as it; with evidence of articulation, one of:
+    WH_ART_ON = 1,         // (1; 0: the mutation tests, a fast opening alone suffices)
+    WH_DARK4 = 2,          //   a dark closure: a window of the dip under 2/4 of the reference's brightness (3/4: a room 6 dB
+                           //   under a 9 dB dip darkens it, N15);
+    WH_BURST4 = 5,         //   a bright burst: the opening window or the one before it over 5/4 of the reference's
+                           //   brightness and of the dip's first window's (a burst brightens, a closure may be airy);
+    WH_DEEP4 = 1,          //   a fast drop: from 0.8 of the reference to under 1/4 of it (12 dB) in the dip's first window
+                           //   (a reverberant waver's dips fall from lower) ...
+    WH_HEARD2 = 2,         //   ... and still heard: over 2 times the windows' floor (the room)
+    WH_SOUND4 = 4,         // and the reference (a sound) at least 4 times (12 dB) the windows' floor (the room)
+    WH_RISE_ON = 1,        // 1: (b) the bands' rises are computed (WhFrame.rage); 0: the mutation tests (none is seen)
+    WH_RISE_SHIFT = 3      // (b) a band's tail moves 1/8 of the way to the round before's level a round, up and down
+};
+// The range modes (wh_track_mode). The mode survives wh_track_reset; all-zero bytes are WH_MODE_ANY; a value other
+// than WH_MODE_WHISTLE is any (whistle 5: the mode voice of whistles 3 and 4 is gone).
 enum { WH_MODE_ANY = 0, WH_MODE_WHISTLE = 1 };
 enum { WH_WHY_VOICED, WH_WHY_SILENT, WH_WHY_NODIP, WH_WHY_PAST, WH_WHY_ABOVE, WH_WHY_RANGE, WH_WHY_WARM, WH_WHY_GATE,
        WH_WHY_OFF };
@@ -97,6 +121,11 @@ struct WhFrame {            // one answer, every 16 blocks (23.2 ms)
     uint16_t clarity;       // depth of the dip, 0 (perfect) .. 256 (none)
     uint32_t level;         // the level of the band that answered; unvoiced: that of the band that answered last (0 before)
     uint32_t floor;         // whistle 3: the room, the floor of the band whose level this is (0 before)
+    uint8_t  rea;           // whistle 6: 0, or a re-attack in this frame's round: 1 + its window (0..3), the attack
+                            // in the round's blocks 4 (rea - 1) .. 4 (rea - 1) + 3
+    uint8_t  rdip;          // with rea: the closure before it, in windows (2..63)
+    uint8_t  rage;          // whistle 6: rounds since the band of this answer rose (0: in this round; 255 at most)
+    uint8_t  pad;
 };
 
 struct WhBand {
@@ -111,6 +140,10 @@ struct WhBand {
     uint8_t  xm;            // cross-band check: 2, 3 or 4 when this band hears f/m of the band above's f this round (wh_xcand) ...
     uint8_t  xg;            // ... 1 when that candidate passes this band's gate ...
     uint16_t xc, xcl;       // ... its cents and clarity
+    uint32_t rtl, rlv;      // whistle 6: the rise's tail of the band's level, the round before's level ...
+    uint8_t  rage;          // ... rounds since the band rose (255 at most)
+    uint8_t  pad1;
+    uint16_t pad2;
 };
 
 struct WhTrack {
@@ -137,6 +170,17 @@ struct WhTrack {
     uint16_t hc;            // whistle 3, the hold: the cents of the last voiced answer (0: none) ...
     uint8_t  hage;          // ... answers since it (0: the last answer was voiced)
     uint8_t  mode;          // WH_MODE_*: kept by wh_track_reset (wh_track_mode sets it)
+    // whistle 6 (re-attack): the window's sums so far (wh_front adds a block's; wh_window reads them) ...
+    uint32_t wsa, wsd, wmd; // ... of |y|, of the steps |y[n] - y[n-1]|, the largest step ...
+    int32_t  yp;            // the last y (a step across blocks)
+    // ... (a) the re-attack: the reference level (a window's sum of |y|) and brightness of the sound now; the
+    // brightnesses in 4096ths (16 times wh_ratio256's 256ths, whistle 7: at most 4096, so 16 bits)
+    uint32_t lref, lprev, lprev2, wfl;   // the reference, the last two windows' levels, the windows' floor (the room)
+    uint16_t bref, bprev;   // ... the reference brightness, the last window's ...
+    uint16_t bdip, pad7;    // ... the dip's first window's
+    uint8_t  dipn;          // windows in the dip now (0: none), up to WH_DIP_LONG
+    uint8_t  dev;           // the dip's evidence: 1 a dark window, 2 a fast drop deep and heard
+    uint8_t  rea, rdip;     // this round's re-attack, as WhFrame's (written with the answer, then cleared)
 };
 
 static inline void wh_track_reset(WhTrack *t) {
@@ -147,14 +191,19 @@ static inline void wh_track_reset(WhTrack *t) {
         b->floor = 0; b->pos = 0; b->warm = 0; b->voiced = 0; b->near = 0;
         b->pc = 0; b->xm = 0; b->xg = 0; b->xc = 0; b->xcl = 256;
         b->cents = 0; b->clarity = 0; b->level = 0;
+        b->rtl = 0; b->rlv = 0; b->rage = 255; b->pad1 = 0; b->pad2 = 0;
     }
     t->lp = 0;
     for (int k = 0; k < 2; k++) { t->i1[k] = 0; t->i2[k] = 0; t->z1[k] = 0; t->z2[k] = 0; t->ph[k] = 0; }
     t->step = 0; t->lag = 1; t->live = 0; t->sh = 0; t->seq = 0; t->lev = 0; t->lastb = 0; t->heard = 0; t->tone_ok = 1; t->pad3 = 0;
     t->d[0] = 0; t->S[0] = 0;
     t->hc = 0; t->hage = 255;
+    t->wsa = 0; t->wsd = 0; t->wmd = 0; t->yp = 0;
+    t->lref = 0; t->lprev = 0; t->lprev2 = 0; t->wfl = 0; t->bref = 0; t->dipn = 0; t->dev = 0; t->rea = 0; t->rdip = 0;
+    t->bprev = 0; t->bdip = 0; t->pad7 = 0;
     if (t->mode > WH_MODE_WHISTLE) t->mode = WH_MODE_ANY;   // the mode is kept (all-zero bytes: WH_MODE_ANY)
 }
+
 
 // Whistle 3: the range mode, said once an arming (before or after wh_track_reset; the reset keeps it). WH_MODE_ANY (the
 // default): bands 0, 1, 2. WH_MODE_WHISTLE: bands 0 and 1, nothing under 400 Hz, the front end's high-pass at about
@@ -265,9 +314,10 @@ static inline void wh_lags(WhTrack *t) {
     t->lag = (uint8_t)tau;
 }
 
-// d over WH_W2 samples (shifted by 5, so on the scale of d) for n lags from lo, into e[0..n-1]. The bounds: a
+// d over WH_W2 samples (shifted by 5, so on the scale of d) for n lags from lo, into e[at..at+n-1]. The bounds: a
 // difference under 2^11, a square under 2^22, the sum of 128 under 2^29.
-static inline void wh_long(WhTrack *t, int lo, int n) {
+static inline void wh_long(WhTrack *t, int lo, int n, int at) {
+    WH_ASSERT(at >= 0 && at + n <= 5);
     for (int i = 0; i < n; i++) {
         uint32_t acc = 0;
         const int16_t *p = t->s, *q = t->s + lo + i;
@@ -280,7 +330,7 @@ static inline void wh_long(WhTrack *t, int lo, int n) {
         }
         WH_COUNT_SQ(WH_W2);
         WH_ASSERT(acc < (1u << 29));
-        t->e[i] = acc >> 5;
+        t->e[at + i] = acc >> 5;
     }
 }
 
@@ -438,15 +488,16 @@ static inline int wh_pick(WhTrack *t, int k, uint16_t *cents, uint16_t *clar, in
     }
     uint32_t da = d[tau - 1], db = d[tau], dc = d[tau + 1];
     // The longer window between the samples: in bands 0 and 1, when the short window holds under three
-    // periods, d is taken again over WH_W2 samples around tau0 and step 6 uses those values.
+    // periods, d is taken again over WH_W2 samples around tau0 and step 6 uses those values. Whistle 7:
+    // with 5 lags, the middle three first, then only the one outer lag step 6 reads (e[0] when tau0 moved to e[1],
+    // e[4] when to e[3], none when it stayed): the same answers, 1 or 2 lags fewer.
+    static_assert(WH_W2_LAGS == 5, "the long window's lags are tau0-2..tau0+2, e[0..4]");
     if (WH_W2_ON && k < 2 && tau >= WH_W2_MIN) {
-        int half = WH_W2_LAGS >> 1, lo = tau - half;
-        wh_long(t, lo, 2 * half + 1);
-        int m = half;                                     // the index of tau in e[]
-        if (half == 2) {                                  // the smallest of the middle three becomes tau0
-            if (t->e[1] < t->e[m]) m = 1;
-            if (t->e[3] < t->e[m]) m = 3;
-        }
+        int lo = tau - 2, m = 2;                          // e[m] is tau0's: the smallest of the middle three becomes it
+        wh_long(t, lo + 1, 3, 1);
+        if (t->e[1] < t->e[m]) m = 1;
+        if (t->e[3] < t->e[m]) m = 3;
+        if (m == 1) wh_long(t, lo, 1, 0); else if (m == 3) wh_long(t, lo + 4, 1, 4);
         tau = lo + m; da = t->e[m - 1]; db = t->e[m]; dc = t->e[m + 1];
     }
     int32_t l32 = 32 * tau + wh_offset(da, db, dc);
@@ -474,7 +525,7 @@ static inline void wh_track_tone_ok(WhTrack *t, int ok) { t->tone_ok = (uint8_t)
 static inline void wh_finish(WhTrack *t, int k) {
     WhBand *b = &t->b[k];
     if (!wh_band_on(t, k)) {   // whistle 3: a band the mode leaves out answers nothing and learns nothing
-        b->voiced = 0; b->near = 0; b->cents = 0; b->clarity = 256; b->level = 0; b->xm = 0; b->xg = 0;
+        b->voiced = 0; b->near = 0; b->cents = 0; b->clarity = 256; b->level = 0; b->xm = 0; b->xg = 0; b->rage = 255;
         WH_TRACE(k, WH_WHY_OFF);
         return;
     }
@@ -487,7 +538,14 @@ static inline void wh_finish(WhTrack *t, int k) {
     b->voiced = 0; b->cents = cents; b->clarity = clar; b->level = lev;
     // whistle 3, the hold: a pitch near the last voiced answer is gated against WH_GATE4_HOLD (a held note on a weak signal)
     b->near = (uint8_t)(WH_HOLD_ON && found && t->hage < WH_HOLD_AGE && dh <= WH_HOLD_TOL && dh >= -WH_HOLD_TOL);
-    if (b->warm < WH_WARM + WH_WARM_MORE) {   // the warm rounds learn the room; a tone in them is not the room
+    // whistle 6, the band's rise: its tail follows the round before's level by 1/8 a round (held back a round,
+    // so an attack is not its own baseline; the first round seeds it); the rise is read below the warm rounds
+    uint32_t tl = b->warm ? b->rtl : lev, h = b->warm ? b->rlv : lev;
+    b->rlv = lev;
+    b->rtl = h > tl ? tl + ((h - tl) >> WH_RISE_SHIFT) : tl - ((tl - h) >> WH_RISE_SHIFT);
+    if (b->rage < 255) b->rage++;
+    int settled = b->warm >= WH_WARM + WH_WARM_MORE;   // no rise in the warm rounds (a tone at the reset fills the rings)
+    if (!settled) {   // the warm rounds learn the room; a tone in them is not the room
         int32_t dc = (int32_t)cents - (int32_t)b->pc;
         int pair = WH_WARM_TONE_ON && t->tone_ok && found && b->pc && dc <= WH_WARM_PAIR && dc >= -WH_WARM_PAIR;
         b->pc = found ? cents : 0;
@@ -510,19 +568,85 @@ static inline void wh_finish(WhTrack *t, int k) {
         b->xg = (uint8_t)(((lev >> cut) << 2) > (f >> cut) * (uint32_t)(nx ? (int)WH_GATE4_HOLD : (int)WH_GATE4) || !WH_GATE_ON);
     }
     if (found) WH_TRACE(k, b->voiced ? WH_WHY_VOICED : WH_WHY_GATE);
+    // a rise: over the gate and at least 1.75 times the tail (in quarters: no overflow)
+    if (WH_RISE_ON && settled && over && (lev >> 2) >= (tl >> 2) + (tl >> 3) + (tl >> 4)) b->rage = 0;
+    // the room: down 1/4 of the way to a lower level; up 1/16 of the way when the band found no dip, only while the
+    // tracker's last answer was unvoiced (whistle 7: while any band answers a note, no band learns that
+    // note as its room); up 1/1024 in every round
     if (lev < f) f -= (f - lev) >> 2;
-    if (!dip && lev > f) f += (lev - f) >> 4;
+    if (!dip && lev > f && t->hage) f += (lev - f) >> 4;
     if (lev > f) f += (lev - f) >> 10;
     b->floor = f;
 }
 
 // The front end for one block of 64 frames.
+// over its 256 samples) and its brightness br (the sum of its steps less its largest, over lv, in 4096ths: a click is
+// one step and cannot carry it). Against the reference of the sound now (lref, bref: they follow the windows that are
+// no dip, the level up by 1/4 a window and down by 1/16, the brightness by 1/8): a dip is a window under 0.6 of the
+// level, or under 0.8 and darker. A dip of WH_DIP_MIN windows or more ending in a window that rises 6 dB at once and
+// is open (0.8 of the level, or as bright) is a re-attack when the dip shows articulation: a dark window, a bright
+// burst at the opening, or a fast drop (12 dB down in its first window) that is still heard over the room (the
+// windows' floor wfl). The re-attack is told to the finder with the round's frame (rea, rdip); only a clean pitch
+// after it splits a note there (wh_notes.h). A dip WH_DIP_LONG windows long is no dip but a new level. Whistle 7:
+// the windows' floor is not taken from a dip's own windows (a closure is not the room); it falls at
+// once to a lower window and rises by 1/256 of the way only from a window under 4 times it (no rise under a sound).
+// The brightness is kept in 4096ths, so the reference's 1/8 steps come within 7/16 of a 256th of it (in 256ths they
+// stalled up to 7 counts short). No loop but wh_ratio256's 8 rounds; about 110 operations a window.
+static inline void wh_reattack(WhTrack *t, uint32_t lv, uint32_t sd, int wi) {
+    uint32_t ref = t->lref, l1 = t->lprev, lp = l1 < t->lprev2 ? l1 : t->lprev2;   // the last window, the lower of two
+    uint32_t br = (lv ? wh_ratio256(sd, lv) : 0) << 4, bref = t->bref, bp = t->bprev;   // 4096ths: at most 256 << 4
+    WH_ASSERT(br <= 4096 && bref <= 4096 && bp <= 4096 && t->bdip <= 4096);
+    t->lprev2 = t->lprev; t->lprev = lv; t->bprev = (uint16_t)br;
+    // lv < 2^28 (256 samples of |y| < 2^20): 5 lv and 5 ref under 2^31, 4 wfl under 2^30 (wfl is a window's level or
+    // under it); the brightnesses at most 4096: their products under 2^16
+    int dark = br * 8 < bref * 7;
+    int dip = lv * 5 < ref * WH_DIP5 || (lv * 5 < ref * WH_DIP5_DARK && dark);
+    if (!dip || t->dipn >= WH_DIP_LONG) {   // the windows' floor: the room, from windows that are no closure
+        if (lv < t->wfl || !t->wfl) t->wfl = lv; else if (lv < t->wfl * 4) t->wfl += (lv - t->wfl) >> 8;
+    }
+    if (dip && t->dipn < WH_DIP_LONG) {
+        if (!t->dipn) {   // the dip's first window: a fast drop falls from a full level (0.8 of the reference) to deep
+            t->dev = (uint8_t)(l1 * 5 >= ref * 4 && lv * 4 <= ref * WH_DEEP4 && lv >= t->wfl * WH_HEARD2 ? 2 : 0);
+            t->bdip = (uint16_t)br;
+        }
+        t->dipn++;
+        if (br * 4 < bref * WH_DARK4) t->dev |= 1;
+        return;
+    }
+    if (dip) { t->lref = lv; t->bref = (uint16_t)br; t->dipn = 0; return; }   // a long dip: a new level (or the room)
+    uint32_t bmax = br > bp ? br : bp, bbase = bref > t->bdip ? bref : t->bdip;   // a burst: brighter than the dip too
+    if (t->dipn >= WH_DIP_MIN && lv * 4 >= lp * WH_OPEN4 && (lv * 5 >= ref * 4 || br >= bref) &&
+        ref >= t->wfl * WH_SOUND4 && (t->dev || bmax * 4 > bbase * WH_BURST4 || !WH_ART_ON) && WH_REA_ON) {
+        t->rea = (uint8_t)(1 + wi);
+        t->rdip = (uint8_t)(t->dipn < 63 ? t->dipn : 63);
+    }
+    t->dipn = 0;
+    if (lv > ref) t->lref = ref + ((lv - ref) >> 2); else t->lref = ref - ((ref - lv) >> 4);
+    t->bref = (uint16_t)(br > bref ? bref + ((br - bref) >> 3) : bref - ((bref - br) >> 3));
+}
+
+// Whistle 6, at the end of each window of WH_WIN blocks (wh_track_block, the round's blocks 3, 7,
+// 11 and 15; wi = 0..3 the window of the round): the window's sums are read and cleared.
+static inline void wh_window(WhTrack *t, int wi) {
+    uint32_t lv = t->wsa, sd = t->wsd - t->wmd;
+    t->wsa = 0; t->wsd = 0; t->wmd = 0;
+    wh_reattack(t, lv, sd, wi);
+}
+
+// The front end for one block of 64 frames.
 static inline void wh_front(WhTrack *t, const int32_t *in128) {
     int lps = t->mode == WH_MODE_WHISTLE ? WH_LP_WHISTLE : WH_LP;
+    // whistle 6: the window's sums so far: of |y|, of the steps, the largest step, the peak
+    uint32_t sa = t->wsa, sd = t->wsd, md = t->wmd;
+    int32_t yp = t->yp;
     for (int n = 0; n < 64; n++) {
         int32_t x = (in128[2 * n] >> 13) + (in128[2 * n + 1] >> 13);
         t->lp += (x - t->lp) >> lps;
-        int32_t y = x - t->lp;
+        int32_t y = x - t->lp, e = y - yp;
+        uint32_t a = (uint32_t)(y < 0 ? -y : y), b = (uint32_t)(e < 0 ? -e : e);
+        yp = y;
+        sa += a; sd += b;
+        md = b > md ? b : md;
         wh_push(t, 0, y);
         t->i1[0] += (uint32_t)y; t->i2[0] += t->i1[0];
         if (++t->ph[0] < 4) continue;
@@ -538,6 +662,7 @@ static inline void wh_front(WhTrack *t, const int32_t *in128) {
         c2 = c1 - t->z2[1]; t->z2[1] = c1;
         wh_push(t, 2, (int32_t)c2 >> 2);
     }
+    t->wsa = sa; t->wsd = sd; t->wmd = md; t->yp = yp;
 }
 
 // The cross-band check at block 15: band u, the band below the first voiced band b, found in its own job
@@ -554,6 +679,7 @@ static inline int wh_track_block(WhTrack *t, const int32_t *in128, WhFrame *out)
     wh_front(t, in128);
     int st = t->step;
     t->step = (uint8_t)((st + 1) & 15);
+    if ((st & (WH_WIN - 1)) == WH_WIN - 1) wh_window(t, st >> 2);   // whistle 6: a window ends (blocks 3, 7, 11, 15)
     if (st < 15) {
         int k = st < 5 ? 0 : st < 10 ? 1 : 2;
         int j = st - 5 * k;
@@ -564,6 +690,8 @@ static inline int wh_track_block(WhTrack *t, const int32_t *in128, WhFrame *out)
     }
     t->seq++;
     out->seq = t->seq; out->voiced = 0; out->band = 0; out->cents = 0; out->clarity = 256; out->level = 0; out->floor = 0;
+    out->rea = t->rea; out->rdip = t->rdip; out->rage = 255; out->pad = 0;   // whistle 6: this round's re-attack
+    t->rea = 0; t->rdip = 0;
     for (int k = 0; k < 3; k++) {
         const WhBand *b = &t->b[k];
         if (!b->voiced) continue;
@@ -585,6 +713,7 @@ static inline int wh_track_block(WhTrack *t, const int32_t *in128, WhFrame *out)
     // unvoiced: the level, the floor and the number of the band that answered last (the floor since whistle 3):
     // the finder tells a stop from a dropout by them
     if (!out->voiced && t->heard) { out->band = t->lastb; out->level = t->b[t->lastb].level; out->floor = t->b[t->lastb].floor; }
+    out->rage = t->b[out->band].rage;   // whistle 6
     if (out->voiced) { t->hc = out->cents; t->hage = 0; }   // whistle 3: the hold follows the voiced answers
     else if (t->hage < 255) t->hage++;
     return 1;

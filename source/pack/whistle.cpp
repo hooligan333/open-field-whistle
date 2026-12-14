@@ -1,4 +1,4 @@
-// whistle, version 5: a level-6 pack, a sequencer for the
+// whistle, version 7: a level-6 pack, a sequencer for the
 // synth that takes a melody from the microphone. A sound stage at the master's input reads the firmware's input
 // block, finds the notes and hands them to the frame as words stamped in q (a 1/128 note) by the frame they began
 // or ended in; the frame keeps the take as heard and tidies it at its end (one tuning, ornaments joined,
@@ -59,7 +59,8 @@ enum {
     BETWEEN_END_LISTEN = 26,   //   (the tidying comes next, on the frame's own words), after the copy into the piece
     BETWEEN_END_DROP = 27,
     BETWEEN_END_COPY = 28,
-    BETWEEN_RING_WORD = 29     // frame: before each word of the ring is taken
+    BETWEEN_RING_WORD = 29,    // frame: before each word of the ring is taken
+    BETWEEN_END_START = 30     // frame, the take's end: first, before live_cen and the ring's count are read
 };
 #ifndef WH_PLAY_BETWEEN
 #define WH_PLAY_BETWEEN(at) WH_BETWEEN(10 + (at))
@@ -97,7 +98,8 @@ enum {
     SILENT_BLOCKS = 689,       // a second of blocks: "no input"
     NOTICE_FRAMES = 180,       // three seconds of the notice after a take (it ended by itself; what the tidying did)
     EDIT_LOG_FRAMES = 30,      // at most one edit line in 30 frames
-    TEN_SECONDS = 600          // frames
+    TEN_SECONDS = 600,         // frames
+    OPEN_NEAR = 150            // whistle 7: the running centre closes the open note when this near its note, cents
 };
 
 // ==== THE WORDS SHARED BETWEEN THREADS (each one writer, or written inside the mask) ===========
@@ -108,6 +110,8 @@ static volatile u32 listen, reset_ask, drop_ask, aud, mode_ask;
 // (wh_piece.h: n 0, loop 32, quant 1, scale 0, root 0, tidy 1).
 static WhPiece piece = { { 0 }, 0u, 32u, 1u, 0u, 0u, 1u };
 // stage -> frame. live_q: the stage's time in q (16 bits); live_period: the period it was handed last.
+static volatile u32 live_cin;   // whistle 6: the count-in's beats done since the reset (4: over)
+static volatile u32 live_cen;   // whistle 7: the running note's centre, absolute cents (0: none)
 static volatile u32 stage_calls, ev[WH_RING], ev_w, live_a, live_b, live_level, live_tune, live_q, live_period,
                     voiced_frames, zero_blocks, reset_done;   // reset_done: the reset_ask the stage last took
 // key, tick (the drop), run (the emptying): each inside the mask. held[]: newest last.
@@ -126,6 +130,7 @@ static volatile u32 in_t[4], in_clear, in_mode, in_turn[4], in_turn_s[4];   // i
 // ==== THE STAGE (audio thread) ====================================================================================
 static WhTrack track;                 // the cores' states: static, not on the audio thread's stack
 static WhNotes notes;
+static WhListen lis;                  // whistle 6: the count-in's listener, between the two
 static WhStage stage;
 static u32 reset_seen;
 static u32 tone_at_reset;    // the audio thread's own: 1 when the arming was a quiet one
@@ -152,13 +157,17 @@ extern "C" void whistle_block(const Op1fBlock* now) {
         wh_track_mode(&track, (int)mode_ask);                              // the arming's mode, before the reset
         wh_track_reset(&track);
         wh_notes_reset(&notes);
+        wh_listen_reset(&lis);
         tone_at_reset = wh_stage_tone_ok(&stage);                          // quiet or careful, said once an arming
         wh_stage_reset(&stage);                                            // q, acc, frame times, zero_blocks 0; the mute set
+        live_cen = 0;                                                      // no note sounds yet in this take
     }
     u32 period = now->period;
     u32 t = wh_stage_time(&stage, period);                                 // 3: the time in q
     live_q = t;                                                            // every call (the take's clock)
     live_period = period;
+    u32 phase = wh_stage_cin(&stage);                                      // whistle 6: the count-in; its end ends the arming's mute
+    live_cin = stage.cin;
     u32 muted = wh_stage_mute(&stage, now->left, keys_down, key_events);  // 4
     const int* in = WH_INPUT_BLOCK;
     zero_blocks = wh_stage_silence(&stage, in);                            // 5
@@ -166,19 +175,25 @@ extern "C" void whistle_block(const Op1fBlock* now) {
     WhFrame f;
     wh_track_tone_ok(&track, (int)tone_at_reset);                          // as the arming was, for all its warm rounds
     if (!wh_track_block(&track, (const int32_t*)in, &f)) return;          // 6: every 16th call answers
-    if (muted) f.voiced = 0;                                               // 7
+    // 7. Whistle 7: the arming's mute silences frames only after the count-in; in it
+    // they reach the listener and the finder as heard (nothing said in the count-in makes an event). A key's mute
+    // silences them in the count-in too, so the key's own note is not learned there as a drone.
+    if (muted && (phase == 2u || wh_stage_key_mute(&stage))) f.voiced = 0;
+    wh_listen_frame(&lis, &f, (int)phase);                                 // whistle 6: the drones learned, then silence
     wh_stage_frame(&stage, t);                                             // this frame's time
-    u32 e = wh_notes_frame(&notes, &f);
+    u32 e = wh_listen_events(&lis, wh_notes_frame(&notes, &f), &notes);   // none in the count-in; then the first must rise
     // An off first, stamped with the time of the frame off_lag back, its value the ended note's sung pitch in
     // cents (0: the finder drops it); then an on, stamped on_lag back, its value the running note (for the page).
     if (e & (u32)WH_EV_OFF)
         ring_put(wh_event_word(WH_KIND_OFF, notes.end_note != 0u ? (u32)notes.end_cents : 0u, wh_stage_stamp(&stage, notes.off_lag)));
-    if (e & (u32)WH_EV_ON) ring_put(wh_event_word(WH_KIND_ON, notes.note, wh_stage_stamp(&stage, notes.on_lag)));
+    if (e & (u32)WH_EV_ON)                                                 // whistle 6: a re-attack's on says so
+        ring_put(wh_event_word(WH_KIND_ON, (u32)notes.note | (notes.reon ? (u32)WH_EV_REATTACK : 0u), wh_stage_stamp(&stage, notes.on_lag)));
     live_a = ((u32)f.seq & 0xffu) << 24 | muted << 18 | ((u32)notes.sounding & 1u) << 17 | ((u32)f.voiced & 1u) << 16 |
              ((u32)f.cents & 0xffffu);
     live_b = (u32)notes.note << 16 | ((u32)(int)notes.dev & 0xffffu);
     live_level = f.level;
     live_tune = (u32)(int)notes.tune;
+    live_cen = notes.sounding && notes.cen > 0 ? (u32)(notes.cen >> 4) : 0u;   // whistle 7: one word, after the frame's words
     if (f.voiced && !muted) voiced_frames = voiced_frames + 1u;
 }
 
@@ -466,14 +481,21 @@ __attribute__((noinline)) static u32 tidy_take(u32 q14) {
     return wh_take_tidy(&take, piece.scale, piece.root, piece.tidy, tidy_out, &tidy_rep);
 }
 
-// The take's end: the open note closed at live_q; listen 0; drop_ask moved; the notes as heard tidied
-// (ornaments and names always; the pulse and the lengths with the piece's tidy as it stood at this end) and the words copied (one
-// mask section, in wh_edit_take; with the scale auto and three notes or more the root found too) when the take
-// kept a note. The notice: the take's own end (64 notes, 32 bars), else
-// what the tidying did ("tidied: you whistled at N"; "no steady pulse: kept as heard", also for a take too long when
-// fitted), nothing with tidy off or
-// with one or two notes (none sought: WH_TIDY_FEW).
+// The take's end: the open note closed at live_q (whistle 7: with the stage's running centre,
+// live_cen, when it is within 150 cents of the note's running note and no word came after ring_empty took the ring,
+// else with 100 x that note; live_cen is read first, then ev_w; the stage writes a frame's words before
+// its live_cen, so a centre read while ev_w is still ev_r is the open note's, never a later note's); listen 0; drop_ask
+// moved; when the take kept a note, its line (where the first note fell, t0 in q from the arming's reset, and
+// the unit's tempo), the notes as heard tidied (ornaments and names always; the pulse and the lengths with the piece's tidy as it
+// stood at this end) and the words copied (one mask section, in wh_edit_take; with the scale auto and three notes or
+// more the root found too). The notice: the take's own end (64 notes, 32 bars), else what the tidying did
+// ("tidied: you whistled at N"; "no steady pulse: kept as heard", also for a take too long when fitted),
+// nothing with tidy off or with one or two notes (none sought: WH_TIDY_FEW).
 static void take_end(u32 why) {
+    WH_BETWEEN(BETWEEN_END_START);
+    u32 lc = live_cen, c0 = 100u * take.o_note;
+    if (ev_w != ev_r) lc = 0u;                                             // a word after the ring was taken: lc may be its note's
+    if (take.open && lc != 0u && lc + (u32)OPEN_NEAR >= c0 && lc <= c0 + (u32)OPEN_NEAR) take_did(wh_take_close_at(&take, live_q, lc));
     take_did(wh_take_finish(&take, live_q));
     WH_BETWEEN(BETWEEN_END_CLOSE);
     listen = 0;
@@ -483,8 +505,12 @@ static void take_end(u32 why) {
     u32 n = take.tk_n, m = 0, hint = WH_HINT_NONE, bpm = 0;
     if (n != 0u) {
         u32 q14 = wh_q14(live_period);                                     // the stage's q, as it counted last
+        u32 unit = bpm_of_q14(q14);
+        // t0 is the stage's 16-bit time: a first note 65,536 q or more after the arming (17 minutes at 120) is said
+        // wrapped, modulo 65,536
+        op1f_log(3, LOG_FILE, 11, "whistle: take: first note at %u q from T1, unit at %u", take.t0, unit);
         m = tidy_take(q14);
-        u32 v = bpm_of_q14(q14) * tidy_rep.ratio100 + 50u;
+        u32 v = unit * tidy_rep.ratio100 + 50u;
         bpm = whole_of(v, 100u);
         log_tidy(bpm);
         if (tidy_rep.how == (u32)WH_TIDY_FITTED) hint = WH_HINT_TIDIED;
@@ -537,7 +563,7 @@ static void ring_empty() {
         u32 word = ev[ev_r & (u32)(WH_RING - 1)];
         ev_r = ev_r + 1u;
         take_did(wh_take_word(&take, word));
-        u32 note = wh_ev_value(word);
+        u32 note = wh_ev_value(word) & ~(u32)WH_EV_REATTACK;
         if (wh_ev_kind(word) == (u32)WH_KIND_ON && note >= (u32)WH_PITCH_LO && note <= (u32)WH_PITCH_HI) last_heard = note;
     }
 }
@@ -649,25 +675,25 @@ static void file_read_step() {
         sel = 0;
         if (why == 0) {
             listen_mode = md;
-            op1f_log(3, LOG_FILE, 1, "whistle: on (version 5). %u notes, %u bars read from whistle.bin; mode %s", piece.n,
+            op1f_log(3, LOG_FILE, 1, "whistle: on (version 7). %u notes, %u bars read from whistle.bin; mode %s", piece.n,
                      bars_of(piece.loop), wh_mode_name(md));
         } else {
             wh_edit_empty(&piece);
             listen_mode = 0;
-            op1f_log(2, LOG_FILE, 1, "whistle: on (version 5). the file is not used (%s)",
+            op1f_log(2, LOG_FILE, 1, "whistle: on (version 7). the file is not used (%s)",
                      FILE_WHY[why > 0 && why < 17 ? why : 1]);
         }
         read_done = 1;
     } else if (r == OP1F_NO_FILE) {
-        log_line(3, 1, "whistle: on (version 5). no file yet");
+        log_line(3, 1, "whistle: on (version 7). no file yet");
         read_done = 1;
     } else if (r == OP1F_TOO_LARGE) {
-        log_line(2, 1, "whistle: on (version 5). the file is not used (too large)");
+        log_line(2, 1, "whistle: on (version 7). the file is not used (too large)");
         read_done = 1;
     } else {
         read_tries = read_tries + 1u;
         if ((r != OP1F_NOT_NOW && r != OP1F_FAILED) || read_tries >= (u32)READ_TRIES) {
-            op1f_log(2, LOG_FILE, 1, "whistle: on (version 5). the file could not be read (%d)", r);
+            op1f_log(2, LOG_FILE, 1, "whistle: on (version 7). the file could not be read (%d)", r);
             no_write = 1;                                                  // nothing written at this start
             read_done = 1;
         }
@@ -735,7 +761,6 @@ static void pt_line(int x0, int y0, int x1, int y1, int width, unsigned c) { op1
 static void pt_text(int x, int y, const char* text, unsigned c, int scale) { (void)op1f_paint_text(canvas_now, x, y, text, c, scale); }
 static const WhPaint PAINT = { pt_box, pt_line, pt_text };
 static WhView view;
-static u32 beat_on, beat_q0;   // the dots run from the moment an armed take listens (frame's own)
 
 static void page_paint(const Op1fFrame* now, u32 seq_off) {
     u32 lq = live_q, a = live_a, b = live_b;
@@ -755,19 +780,24 @@ static void page_paint(const Op1fFrame* now, u32 seq_off) {
     view.cents = c < -50 ? -50 : c > 50 ? 50 : c;
     view.level = live_level;
     view.muted = muted;
+    // whistle 6: armed, the count-in from T1 (the stage's, once it took this arming's reset), then
+    // "whistle a note to start"; the dots from T1 (beat one at the press): the count-in's beats, then the unit's
+    u32 cin = reset_done == reset_ask ? live_cin : 0u;
+    if (cin > (u32)WH_CIN_BEATS) cin = WH_CIN_BEATS;
     u32 hint = WH_HINT_NONE;
     if (state != (u32)WH_TAKE_OFF) {
         if (stage_zero) hint = WH_HINT_STAGE_OFF;
         else if (zero_now() >= (u32)SILENT_BLOCKS) hint = WH_HINT_NO_INPUT;
+        else if (state == (u32)WH_TAKE_ARMED && cin < (u32)WH_CIN_BEATS) hint = WH_HINT_CIN;
         else if (muted) hint = WH_HINT_WAIT;
         else if (state == (u32)WH_TAKE_ARMED) hint = WH_HINT_ARMED;
     } else if (notice && (int)(fno - notice_until) < 0) hint = notice;
     view.hint = hint;
-    if (state == (u32)WH_TAKE_ARMED && hint == (u32)WH_HINT_ARMED) {   // listening, no note yet: the unit's beat
-        if (!beat_on) { beat_on = 1u; beat_q0 = lq; }
-        view.t_q = wh_since(lq, beat_q0);
+    view.cin = (u32)WH_CIN_BEATS - cin;
+    if (state == (u32)WH_TAKE_ARMED) {   // no note yet; running: the take's own time (the first note is beat one)
+        view.t_q = cin < (u32)WH_CIN_BEATS ? cin << 5 : reset_done == reset_ask ? lq : 0u;
         view.beat = 1u;
-    } else if (state != (u32)WH_TAKE_ARMED) beat_on = 0u;   // running: the take's own time (the first note is beat one)
+    }
     view.bpm = notice_bpm;
     view.shift = now->shift != 0u;
     view.seq_off = seq_off;

@@ -1,12 +1,12 @@
 # Building whistle.pack
 
-This folder holds what builds `whistle.pack`, version 5, and nothing else:
+This folder holds what builds `whistle.pack`, version 7, and nothing else:
 
 | Path | What |
 | --- | --- |
 | `pack/whistle.cpp` | The pack: the stage, the keys, the tick, the frame, the file, the log and the page's binding |
 | `pack/whistle_card.s` | The pack's card, written by `tools/pack_build.py card` from the recipe |
-| `pack/recipe.json` | The recipe: name, version 5, the sources, the card (level 6, the sequencer and the stage asks) |
+| `pack/recipe.json` | The recipe: name, version 7, the sources, the card (level 6, the sequencer and the stage asks) |
 | `core/wh_types.h`, `wh_tables.h`, `wh_track.h`, `wh_notes.h` | The pitch tracker and the note finder |
 | `parts/wh_piece.h`, `wh_edit.h`, `wh_play.h`, `wh_take.h`, `wh_page.h` | The piece, the editor and file, the player, the take and its tidying, the page |
 
@@ -46,7 +46,7 @@ python3 -I -B tools/pack_build.py build3 --recipe examples/whistle/pack/recipe.j
 ```
 
 Built this way against open-field 0.46 (commit 36d3d96, base 67), it comes out byte for byte as the file here:
-68,208 bytes, SHA-256 `c55606f0d04558d0ec8e7cbdd66946fc853ef5002ec1ba7956d671410b937255`.
+75,208 bytes, SHA-256 `219df02d97a059235131858d0ec58f3ea76733e8ad311d7f78c08c97238bcc89`.
 
 The card, `pack/whistle_card.s`, is here already. After a change to the recipe, make it again with:
 

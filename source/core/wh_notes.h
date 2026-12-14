@@ -20,11 +20,14 @@
 //   held note: 9 to 17 dB in 2 s at 28 to 38 dB over the room; found for whistle 3).
 // - A voice wavers 40 to 50 cents either way 3 to 7 times a second: a run nearer the centre than
 //   WH_TOL_LEGATO begins a note only when its frames stay on that side WH_PATIENT frames; else it was a waver.
-// - The name is given at the end: the median of the note's frames inside the hold window, but its first WH_SKIP
-//   (end_cents, absolute), moved an octave when most of its frames were an octave away (the tracker's flips);
-//   named against the reference tune; then tune moves a quarter of that dev towards it.
+// - The name is given at the end: the mean of the middle half of the note's confirmed frames inside the hold window
+//   (a histogram of 4-cent bins; WH_TRIM_MEAN), leaving out the frames before its first steady run (at least its
+//   first WH_SKIP) and the frames its end was dated back over (end_cents, absolute), moved an octave when most of its
+//   frames were an octave away (the tracker's flips); named against the reference tune; then tune moves a quarter of
+//   that dev towards it.
 // The caller stamps an ON with the time of the frame on_lag frames ago and an OFF with that of off_lag frames ago
-// (it keeps the times of its last 16 frames), and takes the ended note's name from end_note (0: drop it).
+// (it keeps the times of its last 16 frames), and takes the ended note's pitch from end_cents (dropped when end_note
+// is 0); the running name, dev, tune and end_dev serve the page and that drop only.
 #pragma once
 #include "wh_types.h"
 #include "wh_track.h"
@@ -44,8 +47,12 @@ enum {
                            // the note sounds on: a dropout up to this long is bridged
     WH_DROP_ON = 1,        // 1; 0 only in the mutation tests: unvoiced frames' levels are not used to bridge
     WH_SLIDE = 6,          // frames: a shorter way between two notes joins them; a longer one leaves a gap
-    WH_SETTLE = 8,         // frames: in a note's first, a run further the way its onset came is the scoop settling
-    WH_TOL_APPROACH = 5,  // cents: the note's first frame this far the other side of the centre shows that way
+    WH_SETTLE = 8,         // frames: in the first of a note begun between notes, a new note's run on the side away
+                           // from the note's first frame re-centres the note (the scoop settling) when ...
+    WH_TOL_APPROACH = 5,   // ... that first frame lies this many cents or more the other side of the centre, ...
+    WH_SETTLE_REACH = 150, // ... the run's mean is within this many cents of the centre, ...
+    WH_LV_SETTLE = 4,      // ... and its loudest frame is no more than this many log steps (3 dB) under the note's
+                           // level (whistle 7); else the run is judged as any other
     WH_LONG_OUT = 6,       // voiced frames in a row outside the hold window (not slips) end the note
     WH_TOL_LEGATO = 100,    // cents: a new note's run nearer the centre than this (and no gap just before) may be the
                            // waver of a voice (40..50 cents either way, 3..7 a second): it begins a note only when ...
@@ -67,25 +74,36 @@ enum {
     WH_TRIM_MEAN = 1,      // the name's middle: 1 the mean of the middle half of its frames, 0 their median
     WH_BIN_SHIFT = 2,      // the name's histogram: bins of 4 cents ...
     WH_BINS = 96,          // ... 96 of them, +-192 cents around the note's first centre (the edges take the rest)
-    WH_NOTE_LO = 36,       // notes outside 36..108 are not begun, and end with end_note 0
+    WH_NOTE_LO = 36,       // notes outside 36..108 are not begun, and end with end_note 0 (both named against the
+                           // reference of the moment: the first note's end sets it anew, so a note begun in range
+                           // may end outside it)
     WH_NOTE_HI = 108,
     WH_REF_ON = 1,         // 1; 0 only in the mutation tests: the reference fixed at 0
     WH_NAME_END_ON = 1,    // 1; 0 only in the mutation tests: the name taken from the first steady frames
     WH_FOLLOW_ON = 1,      // 1; 0 only in the mutation tests: the hold centre fixed at the name
     WH_STEADY_ON = 1,      // 1; 0 only in the mutation tests: any frames (a slide's too) may begin a note
-    WH_SETTLE_ON = 1       // 1; 0 for measuring only: no settling of the onset
+    WH_SETTLE_ON = 1,      // 1; 0 for measuring only: no settling of the onset
+    // whistle 6: the tracker's re-attack (WhFrame.rea) splits a held note only when
+    // the WH_N_ON frames after its frame (the new syllable, about 45 to 70 ms after the attack) are voiced, steady, on
+    // the note's pitch (within WH_TOL_HOLD of its centre) and one of them is clean (clarity WH_REA_CLEAN or less): the
+    // old note ends at the closure, the new one begins at the frame after the re-attack's. Else it is dropped.
+    WH_REA_SPLIT = 1,      // 1; 0 only in the mutation tests: the flag is not read
+    WH_REA_CLEAN = 24,     // a clean pitch reading (a whistle's dip is 0 to 10)
+    WH_REA_PITCH = 1       // 1; 0 only in the mutation tests: no pitch is waited for (the split at the next frame)
 };
 
 struct WhNotes {            // plain data; the fields a caller reads:
     uint8_t  sounding;      // 1 while a note is held
-    uint8_t  note;          // its running name (MIDI); at an OFF the final name of the note that ended
-    int16_t  dev;           // the running name's distance from the reference, cents
-    int16_t  tune;          // the reference's offset from A = 440, cents, -50..+50
+    uint8_t  note;          // its running name (MIDI, for the page); at an OFF the final name of the note that ended
+    int16_t  dev;           // the running name's distance from the reference, cents (the page)
+    int16_t  tune;          // the reference's offset from A = 440, cents, -50..+50 (the names above; the take tunes
+                            // from end_cents itself)
     uint8_t  on_lag;        // with WH_EV_ON: the note's first frame was this many frames ago (0..15)
     uint8_t  off_lag;       // with WH_EV_OFF: the frame after the ended note's last was this many frames ago (0..15)
-    uint8_t  end_note;      // with WH_EV_OFF: the ended note's final name; 0 when outside 36..108 (drop it)
+    uint8_t  end_note;      // with WH_EV_OFF: the ended note's final name; 0 when outside 36..108 (drop it); the
+                            // take keeps end_cents, not this name
     uint8_t  has_ref;       // 1 once a note has set the reference
-    int16_t  end_dev;       // with WH_EV_OFF: the ended note's final distance from the reference, cents
+    int16_t  end_dev;       // with WH_EV_OFF: the ended note's final distance from the reference, cents (the page)
     uint16_t end_cents;     // with WH_EV_OFF: the ended note's middle pitch, absolute cents (as WhFrame.cents)
     /* private state */
     uint8_t  head;          // the ring's newest frame
@@ -103,11 +121,13 @@ struct WhNotes {            // plain data; the fields a caller reads:
     uint8_t  hfrom;         // the index in the note of its first frame that may name it
     uint8_t  need;          // 1 after a note ended in a long slide: the next begins at its first steady frame
     uint8_t  gnl;           // the frames of the gap that carry no level (the tracker wrote 0)
-    int8_t   wait;          // waiting on a run nearer than WH_TOL_LEGATO: its length so far, signed by its side
+    int8_t   wait;          // waiting on a run nearer than WH_TOL_LEGATO: its voiced frames so far, signed by its side
+    uint8_t  wgap;          // whistle 7: the gap frames bridged since that wait began, up to 16 (the run
+                            // kept out of the note is |wait| + wgap frames)
     uint8_t  setl;          // 1 when the note's centre was moved to a run in its first frames (a scoop settling)
-    uint8_t  pad;
+    uint8_t  rq;            // whistle 6: 1 + the frames since a re-attack's frame in this note (0: none waited on)
     uint16_t nr;            // whistle 3: bit k set when the frame of ring slot k was under WH_STOP_ROOM x the room
-    uint16_t pad2;
+    uint16_t cln;           // whistle 6: bit k set when the frame of ring slot k was voiced with a clean pitch
     uint32_t room[3];       // the room of each band: between notes the floor of the newest frame's band (the others 0:
                             // not known), while a note sounds the least floor seen since it began
     int16_t  lvl[3];        // the note's level in each band of the tracker, log steps x4 (0: not heard there yet);
@@ -118,9 +138,14 @@ struct WhNotes {            // plain data; the fields a caller reads:
     uint16_t nin;           // confirmed frames inside the hold window, up to 65535
     uint16_t nup, ndn;      // confirmed frames an octave above and below the centre (a tracker's flips)
     uint16_t first;         // the steady run's mean when the note began (the name of WH_NAME_END_ON = 0)
+    uint8_t  rqw, rqd;      // whistle 6: the re-attack waited on: its window in its frame's round, its closure (windows)
+    uint8_t  reon;          // whistle 6: 1 when the running note began at a re-attack (the take keeps them apart)
+    uint8_t  sil;           // whistle 7: 1 when the running note was begun between notes (not by a step, a
+                            // leap or a re-attack): only such a note may settle
     uint16_t c[16];         // the ring of the newest 16 frames: cents, 0 when unvoiced
     uint8_t  lg[16];        // and their log levels (0 when not known: the tracker writes 0 on unvoiced frames)
     uint8_t  bd[16];        // and their bands
+    uint8_t  hb[16];        // whistle 7: and 1 + the histogram bin each was counted in (0: not counted)
     uint8_t  hist[WH_BINS]; // the note's confirmed frames by pitch
 };
 
@@ -178,9 +203,9 @@ static inline void wh_notes_reset(WhNotes *n) {
     n->sounding = 0; n->note = 0; n->dev = 0; n->tune = 0;
     n->on_lag = 0; n->off_lag = 0; n->end_note = 0; n->has_ref = 0; n->end_dev = 0; n->end_cents = 0;
     n->head = 0; n->run = 0; n->gap = 0; n->outn = 0; n->slip = 0; n->pend = 0; n->age = 0; n->need = 0; n->sgap = 255; n->hfrom = 0; n->von = 0; n->ugap = 0;
-    n->gnl = 0; n->wait = 0; n->setl = 0; n->pad = 0; n->nr = 0; n->pad2 = 0; n->room[0] = 0; n->room[1] = 0; n->room[2] = 0;
+    n->gnl = 0; n->wait = 0; n->wgap = 0; n->setl = 0; n->rq = 0; n->nr = 0; n->cln = 0; n->rqw = 0; n->rqd = 0; n->reon = 0; n->sil = 0; n->room[0] = 0; n->room[1] = 0; n->room[2] = 0;
     n->lvl[0] = 0; n->lvl[1] = 0; n->lvl[2] = 0; n->anchor = 0; n->cen = 0; n->nh = 0; n->nin = 0; n->nup = 0; n->ndn = 0; n->first = 0;
-    for (int i = 0; i < 16; i++) { n->c[i] = 0; n->lg[i] = 0; n->bd[i] = 0; }
+    for (int i = 0; i < 16; i++) { n->c[i] = 0; n->lg[i] = 0; n->bd[i] = 0; n->hb[i] = 0; }
     for (int i = 0; i < WH_BINS; i++) n->hist[i] = 0;
 }
 
@@ -213,7 +238,8 @@ static inline int32_t wh_name(const WhNotes *n, int32_t pitch, int32_t *dev) {
     return note;
 }
 
-static inline void wh_hist_add(WhNotes *n, int32_t c) {
+// Counts cents c in the name's histogram; returns its bin (0..WH_BINS - 1).
+static inline int wh_hist_add(WhNotes *n, int32_t c) {
     int32_t b = (c - (int32_t)n->anchor) >> WH_BIN_SHIFT;
     if (b < 0) b = 0;
     if (b > WH_BINS - 1) b = WH_BINS - 1;
@@ -223,10 +249,11 @@ static inline void wh_hist_add(WhNotes *n, int32_t c) {
     }
     n->hist[b]++;
     n->nh++;
+    return (int)b;
 }
 
 // The frame of age a is the note's: when voiced, not quiet and inside the hold window, it moves the centre and the
-// level, and (but the note's first WH_SKIP frames) goes into the name's histogram.
+// level, and (from the note's frame hfrom on) goes into the name's histogram, its ring slot keeping the bin.
 static inline void wh_confirm(WhNotes *n, int a) {
     int k = wh_slot(n, a);
     if (!n->c[k] || wh_quiet(n, k)) return;
@@ -238,11 +265,12 @@ static inline void wh_confirm(WhNotes *n, int a) {
     if (WH_FOLLOW_ON) n->cen += ((c << 4) - n->cen) >> WH_CEN_SHIFT;
     int b = n->bd[k] < 3 ? n->bd[k] : 0;
     n->lvl[b] = (int16_t)(n->lvl[b] ? n->lvl[b] + ((n->lg[k] * 4 - n->lvl[b]) >> 2) : n->lg[k] * 4);
-    if ((int)n->age - a >= n->hfrom) wh_hist_add(n, c);
+    if ((int)n->age - a >= n->hfrom) n->hb[k] = (uint8_t)(1 + wh_hist_add(n, c));
 }
 
-// Begin a note whose first frame is lag frames old, from a steady run of mean `mean` and level `lev`.
-static inline void wh_begin(WhNotes *n, int lag, int32_t mean, const int32_t *lev) {
+// Begin a note whose first frame is lag frames old, from a steady run of mean `mean` and level `lev`; sil 1 when
+// it is begun between notes (0: by a step, a leap or a re-attack).
+static inline void wh_begin(WhNotes *n, int lag, int32_t mean, const int32_t *lev, int sil) {
     n->sounding = 1;
     n->cen = mean << 4;
     n->first = (uint16_t)mean;
@@ -250,9 +278,11 @@ static inline void wh_begin(WhNotes *n, int lag, int32_t mean, const int32_t *le
     int32_t an = mean - (WH_BINS << (WH_BIN_SHIFT - 1));
     n->anchor = (uint16_t)(an < 0 ? 0 : an);
     for (int i = 0; i < WH_BINS; i++) n->hist[i] = 0;
+    for (int i = 0; i < 16; i++) n->hb[i] = 0;
     n->nh = 0; n->nin = 0; n->nup = 0; n->ndn = 0;
     n->hfrom = (uint8_t)(WH_HIST_RUN && lag - (WH_N_ON - 1) > WH_SKIP ? lag - (WH_N_ON - 1) : WH_SKIP);
-    n->age = (uint8_t)lag; n->pend = 0; n->gap = 0; n->gnl = 0; n->wait = 0; n->setl = 0; n->outn = 0; n->slip = 0; n->need = 0; n->sgap = 255;
+    n->age = (uint8_t)lag; n->pend = 0; n->gap = 0; n->gnl = 0; n->wait = 0; n->wgap = 0; n->setl = 0; n->outn = 0; n->slip = 0; n->need = 0; n->sgap = 255;
+    n->rq = 0; n->reon = 0; n->sil = (uint8_t)sil;
     for (int a = lag; a >= 0; a--) wh_confirm(n, a);
     if (WH_REF_ON && !n->has_ref) n->tune = (int16_t)(mean - 100 * wh_div100(mean + 50));   // until the first end
     if (!WH_FOLLOW_ON) {   // the mutation: the centre fixed at the name
@@ -264,10 +294,16 @@ static inline void wh_begin(WhNotes *n, int lag, int32_t mean, const int32_t *le
     n->on_lag = (uint8_t)lag;
 }
 
-// End the note: its last frame is off_lag + 1 frames old.
+// End the note: its last frame is off_lag + 1 frames old. The frames from off_lag on are not the note's: those
+// already counted leave the name's histogram (whistle 7; at most 16 steps).
 static inline void wh_end(WhNotes *n, int off_lag) {
     for (int a = (int)n->pend - 1; a > off_lag; a--) wh_confirm(n, a);
     n->pend = 0;
+    for (int a = 0; a <= off_lag && a <= 15 && a <= (int)n->age; a++) {
+        int k = wh_slot(n, a);
+        if (n->hb[k] && n->hist[n->hb[k] - 1]) { n->hist[n->hb[k] - 1]--; n->nh--; }
+        n->hb[k] = 0;
+    }
     int32_t pitch = n->cen >> 4;
     if (!WH_NAME_END_ON) {
         pitch = n->first;
@@ -305,13 +341,13 @@ static inline void wh_end(WhNotes *n, int off_lag) {
     n->note = (uint8_t)note; n->dev = (int16_t)dev;
     n->off_lag = (uint8_t)off_lag;
     n->sounding = 0;
-    n->gap = 0; n->gnl = 0; n->wait = 0; n->setl = 0; n->outn = 0; n->slip = 0; n->von = 0; n->ugap = 0;
+    n->gap = 0; n->gnl = 0; n->wait = 0; n->wgap = 0; n->setl = 0; n->outn = 0; n->slip = 0; n->von = 0; n->ugap = 0; n->rq = 0;
 }
 
 // The note ends at a gap whose first frame is off frames old: release frames under half the note's level before it
-// were not the note's either.
+// were not the note's either. The note's first frame (age) always stays its own (whistle 7).
 static inline int wh_trim_end(const WhNotes *n, int off) {
-    while (off < 15 && off < (int)n->age) {
+    while (off < 15 && off + 1 < (int)n->age) {
         int k = wh_slot(n, off + 1);
         int32_t l = n->lvl[n->bd[k] < 3 ? n->bd[k] : 0];
         if (!n->c[k] || !l || n->lg[k] * 4 + 4 * WH_LV_HALF >= l) break;
@@ -357,6 +393,7 @@ static inline unsigned wh_notes_frame(WhNotes *n, const WhFrame *f) {
     n->head = (uint8_t)((n->head + 1) & 15);
     int h = n->head;
     n->c[h] = f->voiced ? f->cents : 0;
+    n->hb[h] = 0;
     int32_t l = wh_loglev(f->level);   // an unvoiced frame's level is used when the tracker gives one (today: 0)
     n->lg[h] = (uint8_t)(f->voiced && l < 1 ? 1 : l);
     n->bd[h] = f->band < 3 ? f->band : 0;   // unvoiced: the band whose level it carries (0 when none)
@@ -373,6 +410,7 @@ static inline unsigned wh_notes_frame(WhNotes *n, const WhFrame *f) {
         int nearr = rm && (lv >> cut) < (rm >> cut) * (uint32_t)WH_STOP_ROOM;
         n->nr = (uint16_t)((n->nr & ~(1u << h)) | ((unsigned)nearr << h));
     }
+    n->cln = (uint16_t)((n->cln & ~(1u << h)) | ((unsigned)(f->voiced && f->clarity <= WH_REA_CLEAN) << h));
     int32_t mean, lev[3];
 
     if (!n->sounding) {
@@ -388,17 +426,20 @@ static inline unsigned wh_notes_frame(WhNotes *n, const WhFrame *f) {
         if (n->run < 15) n->run++;
         if (n->run < WH_N_ON || !wh_steady(n, &mean, lev) || !wh_in_range(n, mean)) return 0;
         int lag = n->need ? WH_N_ON - 1 : wh_trim_on(n, n->von - 1, lev);
-        wh_begin(n, lag, mean, lev);
+        wh_begin(n, lag, mean, lev, 1);
         return WH_EV_ON;
     }
 
     if (n->age < 255) n->age++;
     if (n->pend < 16) n->pend++;
+    if (f->rea && WH_REA_SPLIT) { n->rq = 1; n->rqw = (uint8_t)(f->rea - 1); n->rqd = f->rdip; }   // whistle 6
+    else if (n->rq) n->rq = (uint8_t)(n->rq < 255 ? n->rq + 1 : 255);
     if (!n->c[h] || wh_quiet(n, h)) {   // a gap: a dropout, a stop or the end
         n->gap++;
         n->run = 0;
         int q = wh_quiet(n, h), st = q && (wh_stop(n, h) ||                 // a quiet frame off the note's
                                             (n->c[h] && wh_abs((int32_t)n->c[h] - (n->cen >> 4)) > WH_TOL_HOLD));   // pitch ends it (legato step)
+        if (n->wait && n->wgap < 16) n->wgap++;                         // whistle 7: a gap inside a waited run
         if (q) n->sgap = 0;                                             // a quiet frame not near the room is a
         if (st || !n->lg[h] || !WH_DROP_ON) { n->sgap = 0; n->gnl++; }  // dip; with a level and not quiet: a dropout:
         if (st || n->gap >= (n->gnl ? WH_N_OFF : WH_N_DROP)) {          // the note sounds on
@@ -418,6 +459,30 @@ static inline unsigned wh_notes_frame(WhNotes *n, const WhFrame *f) {
         else n->wait = 0;   // it came back: a waver
     }
 
+    if (n->rq > (WH_REA_PITCH ? WH_N_ON : 1)) {   // whistle 6: the re-attack's new syllable, WH_N_ON frames on
+        int wa = WH_REA_PITCH ? WH_N_ON : 1;
+        unsigned ring = (unsigned)n->cln | ((unsigned)n->cln << 16);   // the newest WH_N_ON slots' clean bits
+        int clean = !WH_REA_PITCH || ((ring >> (h + 16 - (WH_N_ON - 1))) & ((1u << WH_N_ON) - 1)) != 0;
+        int ok = n->rq == wa + 1 && n->run >= wa && clean;
+        n->rq = 0;
+        if (ok && WH_REA_PITCH) ok = wh_steady(n, &mean, lev);
+        else if (ok) { mean = c; lev[0] = 4 * n->lg[h]; lev[1] = lev[0]; lev[2] = lev[0]; }   // the mutation: this frame
+        if (ok && wh_abs(mean - ce) <= WH_TOL_HOLD && wh_in_range(n, mean)) {
+            // the new note's first frame: the one after the re-attack's (wa frames ago, its age wa - 1); the old note's
+            // end: the first frame whose snapshot (the start of its round) lies in the closure, rqd windows before the
+            // attack's window rqw of the re-attack's round: ceil((rqw - rqd) / 4) rounds after that frame; never
+            // after the new note's first frame (whistle 7)
+            int on = wa - 1, off = wa - ((n->rqw - n->rqd + 3) >> 2);
+            if (off > 15) off = 15;
+            if (off < on) off = on;
+            if (off < (int)n->age) {   // the old note keeps a frame
+                wh_end(n, wh_trim_end(n, off));
+                wh_begin(n, on, mean, lev, 0);
+                n->reon = 1;
+                return WH_EV_OFF | WH_EV_ON;
+            }
+        }
+    }
     if (n->run >= WH_N_ON && wh_steady(n, &mean, lev)) {   // a new note?
         int up = 0, down = 0;
         int32_t step = n->sgap <= WH_N_ON + 2 ? WH_TOL_STEP_GAP : WH_TOL_STEP;   // just after a gap: a smaller step
@@ -430,9 +495,10 @@ static inline unsigned wh_notes_frame(WhNotes *n, const WhFrame *f) {
         int slipm = wh_abs(am - 1200) <= WH_TOL_SLIP || wh_abs(am - 1902) <= WH_TOL_SLIP;
         int side = up == WH_N_ON ? 1 : -1;
         int settle = 0;
-        if (WH_SETTLE_ON && (int)n->age - (WH_N_ON - 1) < WH_SETTLE && n->age <= 15) {   // the scoop still settling?
-            int32_t c0 = n->c[wh_slot(n, n->age)];
-            settle = c0 && side * (ce - c0) >= WH_TOL_APPROACH;
+        if (WH_SETTLE_ON && n->sil && (int)n->age - (WH_N_ON - 1) < WH_SETTLE && n->age <= 15) {   // the scoop still
+            int32_t c0 = n->c[wh_slot(n, n->age)];                                                  // settling?
+            settle = c0 && side * (ce - c0) >= WH_TOL_APPROACH && am <= WH_SETTLE_REACH &&
+                     lev[n->bd[h]] + 4 * WH_LV_SETTLE >= n->lvl[n->bd[h]];
         }
         if ((up == WH_N_ON || down == WH_N_ON) && settle && !slipm) {
             n->cen = mean << 4;
@@ -442,6 +508,7 @@ static inline unsigned wh_notes_frame(WhNotes *n, const WhFrame *f) {
                 int32_t an = mean - (WH_BINS << (WH_BIN_SHIFT - 1));
                 n->anchor = (uint16_t)(an < 0 ? 0 : an);
                 for (int i = 0; i < WH_BINS; i++) n->hist[i] = 0;
+                for (int i = 0; i < 16; i++) n->hb[i] = 0;
                 n->nh = 0;
                 n->hfrom = (uint8_t)(n->age - (WH_N_ON - 1));
             }
@@ -449,20 +516,27 @@ static inline unsigned wh_notes_frame(WhNotes *n, const WhFrame *f) {
             int run = WH_N_ON;   // the frames of the run on the new note's side
             if (WH_WAVER_ON && !slipm && am < (n->setl ? 2 * WH_TOL_LEGATO : WH_TOL_LEGATO) &&
                 step == WH_TOL_STEP) {   // a waver, or a step?
-                if (!n->wait) n->wait = (int8_t)(side * WH_N_ON);
+                if (!n->wait) { n->wait = (int8_t)(side * WH_N_ON); n->wgap = 0; }
                 run = n->wait * side;
                 if (run < WH_PATIENT) goto held;
             }
             int gapat;
             int dep = wh_way(n, run, side, ce, &gapat);
             // an octave or a twelfth away: a leap when a way led there (a slide, a gap), else a slip of the tracker
-            // unless it lasts 2 * WH_N_ON frames
+            // unless it lasts 2 * WH_N_ON frames: then the leap was at the slips' first frame (whistle 7;
+            // slip <= age, the clamp only bounds)
             if (slipm && n->slip < 2 * WH_N_ON && dep < WH_N_ON) goto held;
-            int on;
+            int on, leap = 0;
+            if (slipm && dep < WH_N_ON) {
+                dep = n->slip - 1;
+                if (dep > 15) dep = 15;
+                if (dep >= (int)n->age) dep = (int)n->age - 1;
+                leap = 1;
+            }
             if (gapat >= 0) on = wh_trim_on(n, gapat - 1, lev);
-            else on = dep - (run - 1) < WH_SLIDE ? dep : run - 1;
+            else on = leap || dep - (run - 1) < WH_SLIDE ? dep : run - 1;
             wh_end(n, dep);
-            wh_begin(n, on, mean, lev);
+            wh_begin(n, on, mean, lev, 0);
             return WH_EV_OFF | WH_EV_ON;
         }
     }
@@ -482,9 +556,131 @@ held:
         else n->need = 1;   // its onset is the way. A long slide: the next note begins at its first steady frame
         return WH_EV_OFF;
     }
-    int keep = n->wait < 0 ? -n->wait : n->wait;   // a run waited on is not taken into the note yet
+    int keep = n->wait < 0 ? -n->wait : n->wait;   // a run waited on is not taken into the note yet, nor the gap
+    if (keep) keep += n->wgap;                     // frames inside it
     while (n->pend > WH_DELAY && n->pend > keep) { wh_confirm(n, n->pend - 1); n->pend--; }
     int32_t dv, nt = wh_name(n, n->cen >> 4, &dv);
     n->note = (uint8_t)nt; n->dev = (int16_t)dv;
     return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Whistle 6: the count-in's listener, between the tracker and the finder. The
+// stage says each frame where the take is: 0 the count-in's first beats, 1 its last 2 beats (the drones' window), 2
+// after it. During the count-in it learns the steady tones and lets no event out. A tone: a pitch within WH_DRONE_TOL
+// cents of its running mean, in one band, not begun at a rise of its band (WhFrame.rage), nor reached with no
+// unvoiced frame between from a tone of its band that was (whistle 7: the second note of a legato hum;
+// a real drone first heard right after such a hum is not learned either); a drone: such tones of one band within
+// 2 WH_DRONE_TOL of each other (a weak tone's pitch wanders) voiced together in WH_DRONE_COVER4 / 4 of the window's
+// frames or more. After the count-in a frame at a drone's pitch, in its band, not over twice the drone's loudest level
+// in the window (6 dB, WH_DRONE_SHIFT) is silence (the room's level); and until the take has begun, an on is let out
+// only when the note began after the count-in and rose: its band rose within its on_lag + WH_RISE_NEAR rounds, or a
+// frame of the WH_RISE_NEAR before its first was silence (the count-in's frames included, as they were voiced) and the
+// note is louder than the band's drones (a note over a drone in its own band rises from it by less than the band's
+// rise).
+enum {
+    WH_DRONES = 4,          // tones kept during the count-in
+    WH_DRONE_TOL = 50,      // cents
+    WH_DRONE_SHIFT = 1,     // a frame at a drone's pitch counts when its level >> 1 is over the drone's (6 dB)
+    WH_DRONE_COVER4 = 1,    // a drone: voiced at its pitch in 1/4 of the window's frames or more
+    WH_RISE_NEAR = 4,       // rounds
+    WH_DRONE_ON = 1,        // 1; 0 only in the mutation tests: no frame is silenced
+    WH_CIN_ON = 1,          // 1; 0 only in the mutation tests: the count-in lets the events out (a note begun in it too)
+    WH_START_RISE = 1       // 1; 0 only in the mutation tests: any on starts the take
+};
+struct WhTone {
+    uint16_t c;             // cents (0: an empty slot)
+    uint8_t  band, born;    // its band; 1 when its first frame was at a rise (rage <= WH_RISE_NEAR), or followed a
+                            // frame of such a tone of its band (whistle 7)
+    uint16_t n, isd;        // its frames in the window; 1 when kept as a drone (after the count-in)
+    uint32_t lev;           // its loudest level in the window
+};
+struct WhListen {
+    WhTone   d[WH_DRONES];
+    uint16_t wn;            // the window's frames
+    uint8_t  phase, drones; // the last frame's phase; the drones kept
+    uint8_t  rage, aft;     // the last frame's WhFrame.rage; frames since the count-in ended (255 at most)
+    uint32_t vh;            // the frames' voicing, as the finder read them: bit i, i frames ago
+    uint32_t lev;           // the last frame's level, before the drone rule
+    uint32_t dlev[3];       // each band's loudest drone (0: none)
+    uint8_t  band, last;    // the last frame's band; in the count-in, 1 + the slot of the tone the last frame fed (0:
+                            // that frame was unvoiced; whistle 7)
+    uint16_t pad2;
+    uint8_t  started, pad;  // 1 once an on was let out after the count-in
+};
+static inline void wh_listen_reset(WhListen *L) {
+    for (int i = 0; i < WH_DRONES; i++) { L->d[i].c = 0; L->d[i].band = 0; L->d[i].born = 0; L->d[i].n = 0; L->d[i].isd = 0; L->d[i].lev = 0; }
+    L->wn = 0; L->phase = 0; L->drones = 0; L->rage = 255; L->aft = 0; L->vh = 0; L->lev = 0;
+    L->dlev[0] = 0; L->dlev[1] = 0; L->dlev[2] = 0; L->band = 0; L->last = 0; L->pad2 = 0; L->started = 0; L->pad = 0;
+}
+// The frame, before the finder (phase as above). At most about 60 operations.
+static inline void wh_listen_frame(WhListen *L, WhFrame *f, int phase) {
+    L->rage = f->rage; L->lev = f->level; L->band = f->band;
+    L->vh <<= 1;
+    if (phase < 2) {
+        L->vh |= f->voiced ? 1u : 0u;   // whistle 7: the count-in's frames as heard (a note held over its end)
+        L->phase = (uint8_t)phase;
+        if (phase == 1 && L->wn < 65535) L->wn++;
+        if (!f->voiced) { L->last = 0; return; }
+        int k = -1, e = -1, w = 0;
+        for (int i = 0; i < WH_DRONES; i++) {
+            if (!L->d[i].c) { if (e < 0) e = i; continue; }
+            if (k < 0 && L->d[i].band == f->band && wh_abs((int32_t)f->cents - (int32_t)L->d[i].c) <= WH_DRONE_TOL) k = i;
+            if (L->d[i].n < L->d[w].n || !L->d[w].c) w = i;
+        }
+        if (k < 0) {   // a new tone: an empty slot, else the one with the fewest frames in the window (the lowest slot
+                       // among equals: slot 0 in the first beats); born when the last frame fed a born tone of its band,
+                       // that slot's own too (its born is read before the new tone takes the slot)
+            k = e >= 0 ? e : w;
+            int lk = (int)L->last - 1;
+            int inh = lk >= 0 && L->d[lk].c && L->d[lk].born && L->d[lk].band == f->band;
+            L->d[k].c = f->cents; L->d[k].band = f->band; L->d[k].born = (uint8_t)(f->rage <= WH_RISE_NEAR || inh);
+            L->d[k].n = 0; L->d[k].lev = 0;
+        }
+        L->d[k].c = (uint16_t)((int32_t)L->d[k].c + (((int32_t)f->cents - (int32_t)L->d[k].c) >> 3));
+        L->last = (uint8_t)(k + 1);
+        if (phase == 1) {
+            if (L->d[k].n < 65535) L->d[k].n++;
+            if (f->level > L->d[k].lev) L->d[k].lev = f->level;
+        }
+        return;
+    }
+    if (L->phase < 2) {   // the count-in ended: the drones settled (at most 16 pairs)
+        int m = 0;
+        for (int i = 0; i < WH_DRONES; i++) {
+            const WhTone *a = &L->d[i];
+            uint32_t n = 0;
+            for (int j = 0; j < WH_DRONES; j++) {
+                const WhTone *o = &L->d[j];
+                if (o->c && !o->born && o->band == a->band && wh_abs((int32_t)o->c - (int32_t)a->c) <= 2 * WH_DRONE_TOL) n += o->n;
+            }
+            int dr = a->c && !a->born && L->wn && n * 4u >= (uint32_t)L->wn * WH_DRONE_COVER4;
+            L->d[i].isd = (uint16_t)dr; m += dr;
+            if (dr && a->band < 3 && a->lev > L->dlev[a->band]) L->dlev[a->band] = a->lev;
+        }
+        L->drones = (uint8_t)m; L->phase = 2;
+    }
+    if (L->aft < 255) L->aft++;
+    L->vh |= f->voiced;
+    if (!WH_DRONE_ON || !L->drones || !f->voiced) return;
+    for (int i = 0; i < WH_DRONES; i++)
+        if (L->d[i].isd && L->d[i].band == f->band && wh_abs((int32_t)f->cents - (int32_t)L->d[i].c) <= WH_DRONE_TOL &&
+            (f->level >> WH_DRONE_SHIFT) <= L->d[i].lev) {
+            f->voiced = 0; f->cents = 0; f->clarity = 256; f->level = f->floor;   // silence: the room's level
+            L->vh &= ~1u;
+            return;
+        }
+}
+// The finder's events for the frame, after it: none in the count-in; after it, until the take began, an on only when
+// it rose.
+static inline unsigned wh_listen_events(WhListen *L, unsigned ev, const WhNotes *n) {
+    if (L->phase < 2 && WH_CIN_ON) return 0;
+    if (L->started) return ev;
+    ev &= ~(unsigned)WH_EV_OFF;   // a note before the take's first (begun in the count-in, or not risen) ends unheard
+    unsigned lag = n->on_lag, gap = ~(L->vh >> (lag + 1)) & ((1u << WH_RISE_NEAR) - 1u);
+    if (L->band < 3 && L->lev <= L->dlev[L->band]) gap = 0;   // a drone's frame let through is not a note's rise
+    if ((ev & WH_EV_ON) && ((WH_START_RISE && (unsigned)L->rage > lag + WH_RISE_NEAR && !gap) || (WH_CIN_ON && lag >= L->aft)))
+        ev &= ~(unsigned)WH_EV_ON;   // not risen, or begun in the count-in
+    if (ev & WH_EV_ON) L->started = 1;
+    return ev;
 }
